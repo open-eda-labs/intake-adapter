@@ -23,3 +23,11 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      # Pendência registrada: fixar as actions por SHA (como no agent-workflows).
+      - uses: actions/checkout@v4
+      # Só constrói (sem push, sem login): pega erro de Dockerfile antes de a imagem ir ao registry.
+      - run: docker build --tag intake-adapter:ci .

@@ -4,7 +4,98 @@ Fronteira de confiança na frente do Argo Workflows: autenticação da origem, n
 
 ## Estado
 
-Esqueleto inicial, sem implementação. Etapas do plano: P3. Decisões relacionadas: D-04, D-10, D-21, D-22, D-36.
+Implementado e testado em processo (`go test -race ./...`), mas ainda não executado contra um cluster: o roteiro do dia 3 está em [docs/g-p3-roteiro.md](docs/g-p3-roteiro.md). Etapas do plano: P3. Decisões relacionadas: D-04, D-10, D-21, D-22, D-36. Desenho: [spec](docs/superpowers/specs/2026-12-06-intake-adapter-design.md). Plano de implementação: [plano](docs/superpowers/plans/2026-12-06-intake-adapter.md).
+
+## Como funciona
+
+1. O Grafana faz `POST /v1/grafana` (e `GET /healthz` responde 200).
+2. Com o kill switch ligado, o adapter responde 200 e descarta. Senão, lê o corpo (limite `INTAKE_MAX_BODY`) e confere o HMAC.
+3. Normaliza cada alerta do lote para um CloudEvent do contrato `triage-contract`; o id do evento define o nome do Workflow.
+4. Grava o corpo bruto no MinIO (payload store) e só então despacha: o Workflow nunca aponta para um dataref inexistente.
+5. Chama `SubmitWorkflow` na API gRPC do Argo Server com o nome `triage-<hash>` (40 hex do SHA-256 de fonte e id). Nome repetido (`AlreadyExists`) vira `duplicate`: a dedup é do próprio Argo.
+6. Cada decisão vai para o arquivo de auditoria; limites de tempestade (semáforo de `INTAKE_MAX_INFLIGHT`, teto diário) respondem 429 ou descartam.
+
+## Variáveis de ambiente
+
+| Nome | Padrão | Significado |
+| --- | --- | --- |
+| `INTAKE_SECRET` | obrigatória | segredo do HMAC do webhook |
+| `INTAKE_ARGO_SERVER` | obrigatória | endereço gRPC do Argo Server (`host:porta`) |
+| `INTAKE_ARGO_TOKEN` | obrigatória | token da ServiceAccount do adapter |
+| `MINIO_ENDPOINT` | obrigatória | endpoint do MinIO |
+| `MINIO_ACCESS_KEY` | obrigatória | chave de acesso do MinIO |
+| `MINIO_SECRET_KEY` | obrigatória | segredo do MinIO |
+| `INTAKE_ADDR` | `:8080` | endereço de escuta HTTP |
+| `INTAKE_SIG_HEADER` | `X-Grafana-Alerting-Signature` | cabeçalho da assinatura (não verificado na versão do lab) |
+| `INTAKE_TS_HEADER` | `X-Grafana-Alerting-Timestamp` | cabeçalho do timestamp (idem) |
+| `INTAKE_REQUIRE_TIMESTAMP` | `true` | exige timestamp e janela de 5 min; ver aviso abaixo |
+| `INTAKE_INSTANCE` | `lab` | nome da instância, entra no evento |
+| `INTAKE_MAX_BODY` | `262144` | tamanho máximo do corpo, em bytes |
+| `INTAKE_MAX_INFLIGHT` | `16` | despachos simultâneos |
+| `INTAKE_DAILY_CAP` | `5000` | teto diário de alertas despachados |
+| `INTAKE_KILL_FILE` | `/etc/intake/flags/kill` | se o arquivo existir, o adapter descarta tudo com 200 |
+| `INTAKE_AUDIT_FILE` | vazio | arquivo da auditoria; vazio grava em stdout |
+| `INTAKE_NAMESPACE` | `argo` | namespace dos Workflows |
+| `INTAKE_TEMPLATE` | `alert-triage` | WorkflowTemplate a submeter |
+| `INTAKE_ARGO_INSECURE` | `false` | `true` só pula a verificação do certificado do Argo Server |
+| `MINIO_BUCKET` | `alert-payloads` | bucket dos payloads |
+| `MINIO_SECURE` | `true` | TLS para o MinIO |
+
+Valor inválido ou variável obrigatória vazia derruba a partida; o erro nunca imprime o valor de um segredo.
+
+## Assinatura HMAC
+
+`hex(HMAC-SHA256(INTAKE_SECRET, "<unix ts>:<corpo>"))` no cabeçalho `INTAKE_SIG_HEADER`, com o `<unix ts>` (segundos) no cabeçalho `INTAKE_TS_HEADER`, como veio. Aceita o prefixo `sha256=`. O timestamp precisa estar a até 5 minutos do relógio do adapter.
+
+Com `INTAKE_REQUIRE_TIMESTAMP=false`, a assinatura passa a ser só `HMAC-SHA256(segredo, corpo)` e **não há janela contra replay**: quem capturar uma requisição válida pode reenviá-la para sempre. É mais fraco; use só se o Grafana da versão do lab não enviar timestamp, e o adapter registra um aviso na partida.
+
+## Auditoria
+
+Uma linha JSON por decisão: `time`, `trace_id`, `event_id`, `decision`, `workflow`, `body_sha256` e `prev_hash`. `prev_hash` é o SHA-256 da linha anterior (zeros na primeira), então adulterar uma linha quebra a seguinte. Nunca grava corpo nem texto do alerta. `audit.Verify` refaz a cadeia. Decisões: `received`, `accepted`, `duplicate`, `throttled`, `dropped:daily_cap`, `dropped:kill_switch`, `rejected:auth`, `rejected:schema`, `rejected:size`, `error:store`, `error:dispatch`, `error:audit`.
+
+## Respostas HTTP
+
+| Código | Quando |
+| --- | --- |
+| 200 | nenhum alerta novo despachado (só duplicatas ou descartes por teto diário); ou kill switch ligado |
+| 202 | ao menos um alerta despachado (`accepted`) |
+| 400 | corpo que não é um alerta válido do Grafana, ou interrompido no meio |
+| 401 | assinatura inválida, ausente ou timestamp fora da janela |
+| 413 | corpo acima de `INTAKE_MAX_BODY` |
+| 429 | semáforo cheio para algum alerta do lote (`throttled`); o Grafana reenvia |
+| 500 | a auditoria falhou: sem registro, o adapter não confirma |
+| 502 | falha no payload store ou no despacho ao Argo |
+
+Em um lote, 502 vence 429, que vence 202.
+
+## Testes e burst
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+O `burst` dispara a rajada do ADR-0009 contra um adapter de verdade e imprime o resultado em JSON. Flags: `-url` (padrão `http://localhost:8080/v1/grafana`), `-secret` (vazio usa `$INTAKE_SECRET`; prefira a variável), `-n` (500), `-duration` (10s), `-dup` (0.20), `-redeliver` (0.05), `-batch` (1).
+
+```bash
+INTAKE_SECRET=... go run ./cmd/burst -url http://localhost:8080/v1/grafana
+```
+
+A imagem (`Dockerfile`) traz os dois binários: o adapter é o `ENTRYPOINT` e o `burst` fica em `/usr/local/bin/burst`.
+
+## Limites conhecidos
+
+- Sem circuit breaker: com o Argo fora, cada alerta tenta o despacho até o timeout.
+- O teto diário conta tentativas: duplicatas e despachos que falharam gastam uma unidade, e a contagem zera ao reiniciar o adapter.
+- A dedup é só pelo nome do Workflow: se o TTL do Argo apagar o Workflow, o mesmo id despacha de novo.
+- A auditoria não faz fsync, e adulterar a última linha é indetectável sem um checkpoint externo do último hash.
+- Lacuna do `rule_name`: texto que casa com o padrão do contrato passa para o evento e para o prompt do modelo. Decisão D-44 pendente com o Rafa.
+- O TLS com o Argo Server está sempre ligado; `INTAKE_ARGO_INSECURE=true` só pula a verificação do certificado.
+
+## Pendências
+
+- Os digests das bases do `Dockerfile` foram lidos do Docker Hub e do gcr.io em 2026-12-06, mas a imagem nunca foi construída (sem Docker na sessão): conferir com `docker build .` e com o job `image` do CI.
+- Fixar as actions do CI por SHA.
 
 ## Contexto
 
