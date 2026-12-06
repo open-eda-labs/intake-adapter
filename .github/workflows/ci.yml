@@ -12,3 +12,14 @@ jobs:
   lint:
     # Convenção da org: o lint mora no repositório .github.
     uses: open-eda-labs/.github/.github/workflows/lint.yml@main
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # Pendência registrada: fixar as actions por SHA (como no agent-workflows).
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
