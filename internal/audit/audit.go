@@ -35,10 +35,11 @@ type line struct {
 }
 
 type Log struct {
-	mu   sync.Mutex
-	w    io.Writer
-	f    *os.File // só quando aberto por Open
-	prev string
+	mu     sync.Mutex
+	w      io.Writer
+	f      *os.File // só quando aberto por Open
+	prev   string
+	broken bool // escrita parcial deixou meia linha no arquivo
 }
 
 // New começa uma cadeia nova em w.
@@ -83,11 +84,16 @@ func hashOf(b []byte) string {
 }
 
 // Append escreve a linha numa única chamada Write. Se a escrita falhar, a cadeia
-// não avança, e a próxima linha encadeia na última realmente gravada.
+// não avança, e a próxima linha encadeia na última realmente gravada. Escrita
+// parcial (n>0 com erro) deixa meia linha: o log fica quebrado até reiniciar, e
+// então Open rejeita a cauda parcial.
 // shortcut: sem fsync; uma queda do nó pode perder a última linha, subir para fsync por linha se o relatório de P3 exigir
 func (l *Log) Append(e Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.broken {
+		return errors.New("audit: log interrompido por escrita parcial")
+	}
 	b, err := json.Marshal(line{
 		Time: e.Time.UTC().Format(time.RFC3339Nano), TraceID: e.TraceID, EventID: e.EventID,
 		Decision: e.Decision, Workflow: e.Workflow, BodySHA256: e.BodySHA256, PrevHash: l.prev,
@@ -95,7 +101,10 @@ func (l *Log) Append(e Entry) error {
 	if err != nil {
 		return err
 	}
-	if _, err := l.w.Write(append(b, '\n')); err != nil {
+	if n, err := l.w.Write(append(b, '\n')); err != nil {
+		if n > 0 {
+			l.broken = true
+		}
 		return err
 	}
 	l.prev = hashOf(b)

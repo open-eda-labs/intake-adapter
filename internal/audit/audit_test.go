@@ -125,3 +125,25 @@ func TestNoBodyFieldsAndOmitEmpty(t *testing.T) {
 		}
 	}
 }
+
+type shortWriter struct{ buf bytes.Buffer }
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	w.buf.Write(p[:10])
+	return 10, errors.New("disco cheio")
+}
+
+func TestShortWriteBreaksLog(t *testing.T) {
+	w := &shortWriter{}
+	l := New(w)
+	if err := l.Append(entry(0)); err == nil {
+		t.Fatal("esperava erro")
+	}
+	before := w.buf.String()
+	if err := l.Append(entry(1)); err == nil || !strings.Contains(err.Error(), "interrompido") {
+		t.Fatalf("err = %v", err)
+	}
+	if w.buf.String() != before || len(before) != 10 {
+		t.Fatalf("buffer mudou: %q", w.buf.String())
+	}
+}
