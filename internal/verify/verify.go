@@ -40,11 +40,12 @@ func Check(cfg Config, tsHeader, sigHeader string, body []byte) error {
 		if cfg.Now != nil {
 			now = cfg.Now
 		}
-		d := now().Sub(time.Unix(sec, 0))
+		// em segundos inteiros: Duration satura perto de 292 anos e deixaria passar ts absurdo
+		d := now().Unix() - sec
 		if d < 0 {
 			d = -d
 		}
-		if d > cfg.Window {
+		if d < 0 || d > int64(cfg.Window/time.Second) { // d < 0: -MinInt64 estoura
 			return ErrStale
 		}
 		// ts entra no MAC como veio no header, para quem assina e quem confere coincidirem.
