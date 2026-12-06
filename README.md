@@ -1,6 +1,6 @@
 # intake-adapter
 
-Fronteira de confiança na frente do Argo Workflows: autenticação da origem, normalização para CloudEvents, dedup com janela, limites de tempestade e kill switch. Um adapter por fonte (Grafana, Azure Monitor, Datadog se houver).
+Fronteira de confiança na frente do Argo Workflows: autenticação da origem, normalização para CloudEvents, dedup pelo nome determinístico do Workflow (sem janela), limites de tempestade e kill switch. Um adapter por fonte (Grafana, Azure Monitor, Datadog se houver).
 
 ## Estado
 
@@ -32,7 +32,7 @@ Implementado e testado em processo (`go test -race ./...`), mas ainda não execu
 | `INTAKE_INSTANCE` | `lab` | nome da instância, entra no evento |
 | `INTAKE_MAX_BODY` | `262144` | tamanho máximo do corpo, em bytes |
 | `INTAKE_MAX_INFLIGHT` | `16` | despachos simultâneos |
-| `INTAKE_DAILY_CAP` | `5000` | teto diário de alertas despachados |
+| `INTAKE_DAILY_CAP` | `5000` | teto diário de tentativas de despacho; alerta barrado pelo semáforo (`throttled`) não conta |
 | `INTAKE_KILL_FILE` | `/etc/intake/flags/kill` | se o arquivo existir, o adapter descarta tudo com 200 |
 | `INTAKE_AUDIT_FILE` | vazio | arquivo da auditoria; vazio grava em stdout |
 | `INTAKE_NAMESPACE` | `argo` | namespace dos Workflows |
@@ -85,8 +85,8 @@ A imagem (`Dockerfile`) traz os dois binários: o adapter é o `ENTRYPOINT` e o 
 
 ## Limites conhecidos
 
-- Sem circuit breaker: com o Argo fora, cada alerta tenta o despacho até o timeout.
-- O teto diário conta tentativas: duplicatas e despachos que falharam gastam uma unidade, e a contagem zera ao reiniciar o adapter.
+- Sem circuit breaker: com o Argo fora, cada alerta tenta o despacho até o timeout de 10 s (o mesmo vale para a gravação no MinIO).
+- O teto diário conta tentativas de despacho: duplicatas e despachos que falharam gastam uma unidade, alertas `throttled` não, e a contagem zera ao reiniciar o adapter.
 - A dedup é só pelo nome do Workflow: se o TTL do Argo apagar o Workflow, o mesmo id despacha de novo.
 - A auditoria não faz fsync, e adulterar a última linha é indetectável sem um checkpoint externo do último hash.
 - Lacuna do `rule_name`: texto que casa com o padrão do contrato passa para o evento e para o prompt do modelo. Decisão D-44 pendente com o Rafa.

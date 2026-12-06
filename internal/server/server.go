@@ -9,10 +9,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/open-eda-labs/intake-adapter/internal/audit"
 	"github.com/open-eda-labs/intake-adapter/internal/dispatch"
@@ -34,8 +38,12 @@ type Deps struct {
 	Kill                func() bool
 	Audit               *audit.Log
 	Now                 func() time.Time
-	Logger              *slog.Logger // nil descarta
+	Logger              *slog.Logger  // nil descarta
+	CallTimeout         time.Duration // limite de cada Store.Put e Dispatcher.Submit; zero usa callTimeout
 }
+
+// callTimeout limita cada chamada externa para um MinIO ou Argo pendurado não prender o semáforo.
+const callTimeout = 10 * time.Second
 
 type server struct{ Deps }
 
@@ -45,6 +53,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Kill == nil {
 		d.Kill = func() bool { return false }
+	}
+	if d.CallTimeout <= 0 {
+		d.CallTimeout = callTimeout
 	}
 	if d.Logger == nil {
 		d.Logger = slog.New(slog.DiscardHandler)
@@ -145,7 +156,12 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// payload antes do despacho: Workflow nenhum nasce apontando para um dataref inexistente
-	if s.Store.Put(r.Context(), key, body) != nil {
+	putCtx, cancel := context.WithTimeout(r.Context(), s.CallTimeout)
+	putErr := s.Store.Put(putCtx, key, body)
+	cancel()
+	if putErr != nil {
+		// só o código, nunca a mensagem: ela pode citar endpoint, chave ou texto do emissor
+		s.Logger.Error("payload não gravado", "event_ids", eventIDs(items), "code", errCode(putErr))
 		for _, it := range items {
 			q.record(it.entry("error:store"))
 		}
@@ -176,13 +192,16 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 
 // handle devolve a decisão de um alerta; uma falha não interrompe os demais do lote.
 func (s *server) handle(ctx context.Context, it item, ref string) string {
-	if !s.Cap.Allow() {
-		return "dropped:daily_cap"
-	}
+	// semáforo antes do teto: alerta barrado por vazão não gasta unidade do dia
 	if !s.Sem.TryAcquire() {
 		return "throttled"
 	}
 	defer s.Sem.Release()
+	if !s.Cap.Allow() {
+		return "dropped:daily_cap"
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.CallTimeout)
+	defer cancel()
 	// shortcut: sem disjuntor, cada alerta tenta o Argo mesmo com ele fora; subir para um disjuntor se a rajada contra o cluster mostrar fila de timeouts
 	err := s.Dispatcher.Submit(ctx, it.name, map[string]string{"event-id": it.a.ID, "dataref": ref, "traceparent": it.tp})
 	switch {
@@ -192,8 +211,29 @@ func (s *server) handle(ctx context.Context, it item, ref string) string {
 		// shortcut: dedup só pelo nome; se o TTL do Argo apagar o Workflow, o mesmo id despacha de novo, subir para estado próprio se isso aparecer no lab
 		return "duplicate"
 	default:
+		s.Logger.Error("despacho falhou", "event_id", it.a.ID, "code", errCode(err))
 		return "error:dispatch"
 	}
+}
+
+// errCode devolve só a classe do erro para o log: o código gRPC, ou o tipo Go
+// quando não é gRPC. A mensagem fica de fora porque pode citar texto do alerta.
+func errCode(err error) string {
+	if _, ok := status.FromError(err); ok {
+		return status.Code(err).String()
+	}
+	if c := status.FromContextError(err).Code(); c != codes.Unknown {
+		return c.String()
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+func eventIDs(items []item) []string {
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.a.ID
+	}
+	return ids
 }
 
 func (it item) entry(decision string) audit.Entry {
