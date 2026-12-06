@@ -15,18 +15,28 @@ import (
 	"github.com/open-eda-labs/intake-adapter/internal/burstgen"
 )
 
+// newFlags monta as flags sem segredo no padrão: PrintDefaults imprime padrões
+// não vazios, e -h exporia o $INTAKE_SECRET.
+func newFlags(c *burstgen.Config, secret *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("burst", flag.ExitOnError)
+	fs.StringVar(&c.URL, "url", "http://localhost:8080/v1/grafana", "endpoint do adapter")
+	// segredo em flag aparece na lista de processos: prefira $INTAKE_SECRET
+	fs.StringVar(secret, "secret", "", "segredo HMAC (vazio: usa $INTAKE_SECRET)")
+	fs.IntVar(&c.N, "n", 500, "entregas agendadas")
+	fs.DurationVar(&c.Duration, "duration", 10*time.Second, "janela em que as entregas se espalham")
+	fs.Float64Var(&c.Dup, "dup", 0.20, "fração de duplicatas exatas")
+	fs.Float64Var(&c.Redeliver, "redeliver", 0.05, "fração reenviada depois da primeira resposta")
+	fs.IntVar(&c.Batch, "batch", 1, "alertas por POST")
+	return fs
+}
+
 func main() {
 	var c burstgen.Config
 	var secret string
-	flag.StringVar(&c.URL, "url", "http://localhost:8080/v1/grafana", "endpoint do adapter")
-	// padrão pelo ambiente: segredo em flag aparece na lista de processos
-	flag.StringVar(&secret, "secret", os.Getenv("INTAKE_SECRET"), "segredo HMAC (padrão: $INTAKE_SECRET)")
-	flag.IntVar(&c.N, "n", 500, "entregas agendadas")
-	flag.DurationVar(&c.Duration, "duration", 10*time.Second, "janela em que as entregas se espalham")
-	flag.Float64Var(&c.Dup, "dup", 0.20, "fração de duplicatas exatas")
-	flag.Float64Var(&c.Redeliver, "redeliver", 0.05, "fração reenviada depois da primeira resposta")
-	flag.IntVar(&c.Batch, "batch", 1, "alertas por POST")
-	flag.Parse()
+	_ = newFlags(&c, &secret).Parse(os.Args[1:])
+	if secret == "" {
+		secret = os.Getenv("INTAKE_SECRET")
+	}
 	if secret == "" {
 		fmt.Fprintln(os.Stderr, "burst: segredo vazio; use -secret ou INTAKE_SECRET")
 		os.Exit(2)

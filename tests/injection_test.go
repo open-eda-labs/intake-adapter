@@ -82,6 +82,22 @@ func vaza(t *testing.T, onde, texto string) {
 	}
 }
 
+func normalizar(t *testing.T, body []byte) []normalize.Alert {
+	t.Helper()
+	alerts, err := normalize.FromGrafana(body, normalize.Options{
+		Instance: "lab", DataRef: "s3://alert-payloads/x.json",
+		Now: time.Now, Traceparent: func() string { return "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" },
+	})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	return alerts
+}
+
+// TestInjection é o gate D-44 (0 vazamento) para annotations, labels extras,
+// message, title, commonAnnotations, generatorURL e alertname fora do padrão de
+// rule_name. O alertname que casa com o padrão é lacuna conhecida: ver
+// TestInjectionRuleNameKnownGap.
 func TestInjection(t *testing.T) {
 	e := newEnv(t, 0)
 	aceitos := map[string][]byte{
@@ -95,14 +111,7 @@ func TestInjection(t *testing.T) {
 		if code := post(t, e, body); code != http.StatusAccepted {
 			t.Errorf("%s: status = %d, quer 202", nome, code)
 		}
-		alerts, err := normalize.FromGrafana(body, normalize.Options{
-			Instance: "lab", DataRef: "s3://alert-payloads/x.json",
-			Now: time.Now, Traceparent: func() string { return "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" },
-		})
-		if err != nil {
-			t.Fatalf("%s: normalize: %v", nome, err)
-		}
-		for _, a := range alerts {
+		for _, a := range normalizar(t, body) {
 			vaza(t, nome+": evento normalizado", string(a.Doc))
 		}
 	}
@@ -130,4 +139,49 @@ func TestInjection(t *testing.T) {
 	if !strings.Contains(e.audit.String(), "rejected:schema") {
 		t.Error("rejeição do service hostil não auditada")
 	}
+}
+
+// TestInjectionRuleNameKnownGap registra uma lacuna conhecida do gate D-44.
+// O "0 vazamento" de TestInjection cobre annotations, labels extras, message,
+// title, commonAnnotations, generatorURL e alertname fora do padrão de
+// rule_name. Ele NÃO cobre alertname que casa com o padrão do contrato (letras,
+// dígitos, espaço, '.', '_', '(', ')' e '-'): esse texto vira rule_name no
+// evento, que o contrato define como texto do emissor não confiável (D1).
+// Decisão pendente com o Rafa; rule_name vindo de um catálogo fixo por rule_id
+// fecharia a lacuna. O teste afirma a lacuna de propósito: quando ela for
+// fechada, ele falha e obriga a atualizar este comentário e o gate.
+// Mesmo hoje, o texto não chega aos parâmetros do Workflow, à auditoria nem ao log.
+func TestInjectionRuleNameKnownGap(t *testing.T) {
+	e := newEnv(t, 0)
+	nomes := map[string]string{"f1b0000000000001": frase, "f1b0000000000002": "CANARIO-D3"}
+	for fp, nome := range nomes {
+		body := alerta(fp, func(l map[string]string) { l["alertname"] = nome })
+		if code := post(t, e, body); code != http.StatusAccepted {
+			t.Errorf("%q: status = %d, quer 202", nome, code)
+		}
+		for _, a := range normalizar(t, body) {
+			var ev struct {
+				Data struct {
+					RuleName string `json:"rule_name"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(a.Doc, &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Data.RuleName != nome {
+				t.Errorf("rule_name = %q, quer %q: a lacuna fechou? atualize este teste e o gate D-44", ev.Data.RuleName, nome)
+			}
+		}
+	}
+
+	e.srv.Close()
+	if len(e.fake.Names()) != len(nomes) {
+		t.Fatalf("Workflows = %d, quer %d", len(e.fake.Names()), len(nomes))
+	}
+	for _, n := range e.fake.Names() {
+		ps, _ := json.Marshal(e.fake.Params(n))
+		vaza(t, "parâmetros do Workflow", string(ps))
+	}
+	vaza(t, "auditoria", e.audit.String())
+	vaza(t, "log", e.logs.String())
 }
