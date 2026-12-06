@@ -1,0 +1,128 @@
+package normalize
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-eda-labs/intake-adapter/internal/contract"
+)
+
+const (
+	tp  = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	ref = "s3://alert-payloads/grafana/2026-11-14/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.json"
+)
+
+func opts() Options {
+	return Options{
+		Instance:    "lab",
+		DataRef:     ref,
+		Now:         func() time.Time { return time.Date(2026, 11, 14, 14, 20, 5, 0, time.UTC) },
+		Traceparent: func() string { return tp },
+	}
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func one(t *testing.T, body []byte) (Alert, map[string]any) {
+	t.Helper()
+	as, err := FromGrafana(body, opts())
+	if err != nil || len(as) != 1 {
+		t.Fatalf("as=%v err=%v", as, err)
+	}
+	if err := contract.Validate(as[0].Doc); err != nil {
+		t.Fatalf("Doc inválido: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(as[0].Doc, &m); err != nil {
+		t.Fatal(err)
+	}
+	return as[0], m
+}
+
+func TestFiring(t *testing.T) {
+	a, m := one(t, fixture(t, "grafana-firing.json"))
+	if a.ID != "a1b2c3d4e5f60718:20261114T142000Z:firing" || a.Source != "/grafana/lab" {
+		t.Fatalf("%+v", a)
+	}
+	if m["type"] != "io.github.open-eda-labs.alert.firing" || m["traceparent"] != tp ||
+		m["dataref"] != ref || m["subject"] != "demo-service" || m["time"] != "2026-11-14T14:20:05Z" {
+		t.Fatalf("%v", m)
+	}
+	d := m["data"].(map[string]any)
+	if _, ok := d["ends_at"]; ok { // Review Focus 2: endsAt zero do Grafana não é fim
+		t.Fatal("ends_at presente em firing")
+	}
+	if d["rule_id"] != "demo-latency-p95" || d["observed_value"] != 1.84 || d["threshold"] != 0.5 ||
+		d["unit"] != "s" || d["metric"] != "http_server_requests_seconds" || d["severity"] != "high" {
+		t.Fatalf("%v", d)
+	}
+}
+
+func TestResolved(t *testing.T) {
+	a, m := one(t, fixture(t, "grafana-resolved.json"))
+	if a.ID != "a1b2c3d4e5f60718:20261114T142000Z:resolved" {
+		t.Fatal(a.ID)
+	}
+	if m["type"] != "io.github.open-eda-labs.alert.resolved" ||
+		m["data"].(map[string]any)["ends_at"] != "2026-11-14T14:40:00Z" {
+		t.Fatalf("%v", m)
+	}
+}
+
+func TestInvalidBodies(t *testing.T) {
+	for name, b := range map[string][]byte{
+		"vazio":    []byte(`{"alerts":[]}`),
+		"nao-json": []byte("isto não é JSON"),
+		"utf8":     []byte("{\"alerts\":[{\"status\":\"firing\",\"labels\":{\"service\":\"a\xff\"}}]}"),
+		"status":   []byte(`{"alerts":[{"status":"x","fingerprint":"f","startsAt":"2026-11-14T14:20:00Z"}]}`),
+	} {
+		if _, err := FromGrafana(b, opts()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestFallbacks(t *testing.T) {
+	body := string(fixture(t, "grafana-firing.json"))
+	b := strings.Replace(body, "Latência p95 alta (demo-service)", "Regra: com/dois pontos", 1)
+	b = strings.Replace(b, `"severity": "high"`, `"severity": "bizarra"`, 1)
+	_, m := one(t, []byte(b))
+	d := m["data"].(map[string]any)
+	if d["rule_name"] != "demo-latency-p95" || d["severity"] != "unknown" {
+		t.Fatalf("%v", d)
+	}
+}
+
+func TestCanary(t *testing.T) {
+	body := string(fixture(t, "grafana-firing.json"))
+	b := strings.Replace(body, "Texto livre do emissor", "CANARIO-D3", 1)
+	b = strings.Replace(b, `"unit": "s",`, `"unit": "s", "extra": "CANARIO-D3", "pod": "CANARIO-D3",`, 1)
+	b = strings.Replace(b, `"message": "texto livre"`, `"message": "CANARIO-D3"`, 1)
+	a, _ := one(t, []byte(b))
+	if strings.Contains(string(a.Doc), "CANARIO-D3") {
+		t.Fatal("canário vazou")
+	}
+}
+
+func TestBatchRejectedWithoutLeak(t *testing.T) {
+	body := string(fixture(t, "grafana-firing.json"))
+	i := strings.Index(body, `"alerts": [`) + len(`"alerts": [`)
+	j := strings.Index(body, `],
+  "groupLabels"`)
+	bad := strings.Replace(body[i:j], `"service": "demo-service"`, `"service": "SEGREDO ruim"`, 1)
+	_, err := FromGrafana([]byte(body[:i]+body[i:j]+","+bad+body[j:]), opts())
+	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "SEGREDO") {
+		t.Fatalf("%v", err)
+	}
+}
