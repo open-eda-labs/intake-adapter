@@ -26,6 +26,10 @@ type Config struct {
 
 // Check falha fechado: qualquer entrada malformada é erro, nunca aprovação.
 func Check(cfg Config, tsHeader, sigHeader string, body []byte) error {
+	// Segredo vazio é chave pública: aceitaria qualquer requisição forjada.
+	if len(cfg.Secret) == 0 {
+		return ErrBadSignature
+	}
 	m := hmac.New(sha256.New, cfg.Secret)
 	if cfg.RequireTimestamp {
 		sec, err := strconv.ParseInt(tsHeader, 10, 64)

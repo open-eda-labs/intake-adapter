@@ -59,3 +59,17 @@ func TestCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckSegredoVazio(t *testing.T) {
+	for nome, sec := range map[string][]byte{"nil": nil, "vazio": {}} {
+		t.Run(nome, func(t *testing.T) {
+			m := hmac.New(sha256.New, nil)
+			m.Write(corpo)
+			sig := hex.EncodeToString(m.Sum(nil))
+			cfg := Config{Secret: sec, Window: 5 * time.Minute, Now: func() time.Time { return agora }}
+			if err := Check(cfg, "", sig, corpo); !errors.Is(err, ErrBadSignature) {
+				t.Fatalf("obtido %v, esperado ErrBadSignature", err)
+			}
+		})
+	}
+}
