@@ -7,14 +7,14 @@ O que o Rafa roda no cluster. Tudo com dados sintéticos (D-24). Parâmetros da 
 - Ultrabook de pé com `make up` (k3s, Argo com 2 réplicas do argo-server, MinIO).
 - Imagem do adapter construída e disponível ao k3s (`docker build -t intake-adapter:dev .` e importar no k3s; a imagem ainda não foi construída em lugar nenhum, ver README, "Pendências").
 - Bucket no MinIO (`alert-payloads`, ou o valor de `MINIO_BUCKET`) e credenciais próprias do adapter.
-- WorkflowTemplate `alert-triage` no namespace `argo`, ou um substituto que não faz nada, com o nome em `INTAKE_TEMPLATE`. Ele precisa aceitar os parâmetros `event-id`, `dataref` e `traceparent`. Exemplo de substituto:
+- WorkflowTemplate `alert-triage` no namespace `argo`, ou um substituto que não faz nada, com o nome em `INTAKE_TEMPLATE`. Ele precisa aceitar os parâmetros `event-id`, `dataref` e `traceparent`. Exemplo de substituto, já com o nome `alert-triage` do Secret abaixo (o template real, construído depois no agent-workflows, o substitui sob o mesmo nome):
 
 ```bash
 kubectl -n argo apply -f - <<'YAML'
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
-  name: alert-triage-noop
+  name: alert-triage
 spec:
   entrypoint: main
   arguments:
