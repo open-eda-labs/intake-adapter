@@ -126,3 +126,27 @@ func TestBatchRejectedWithoutLeak(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestValuesAndThresholdLenient(t *testing.T) {
+	body := string(fixture(t, "grafana-firing.json"))
+	for name, c := range map[string][2]string{
+		"values-null":   {`"values": {"B": 1.84}`, `"values": {"B": null}`},
+		"values-string": {`"values": {"B": 1.84}`, `"values": {"B": "x"}`},
+		"values-1e999":  {`"values": {"B": 1.84}`, `"values": {"B": 1e999}`},
+		"values-dois":   {`"values": {"B": 1.84}`, `"values": {"B": 1, "C": 2}`},
+		"thr-NaN":       {`"threshold": "0.5"`, `"threshold": "NaN"`},
+		"thr-Inf":       {`"threshold": "0.5"`, `"threshold": "Inf"`},
+		"thr-+Inf":      {`"threshold": "0.5"`, `"threshold": "+Inf"`},
+		"thr-hex":       {`"threshold": "0.5"`, `"threshold": "0x1p-2"`},
+	} {
+		_, m := one(t, []byte(strings.Replace(body, c[0], c[1], 1)))
+		d := m["data"].(map[string]any)
+		key := "observed_value"
+		if strings.HasPrefix(name, "thr") {
+			key = "threshold"
+		}
+		if _, ok := d[key]; ok {
+			t.Errorf("%s: %s presente: %v", name, key, d[key])
+		}
+	}
+}

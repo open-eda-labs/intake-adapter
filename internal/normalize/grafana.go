@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -31,12 +33,12 @@ type Alert struct {
 
 type webhook struct {
 	Alerts []struct {
-		Status      string             `json:"status"`
-		Labels      map[string]string  `json:"labels"`
-		StartsAt    string             `json:"startsAt"`
-		EndsAt      string             `json:"endsAt"`
-		Fingerprint string             `json:"fingerprint"`
-		Values      map[string]float64 `json:"values"`
+		Status      string            `json:"status"`
+		Labels      map[string]string `json:"labels"`
+		StartsAt    string            `json:"startsAt"`
+		EndsAt      string            `json:"endsAt"`
+		Fingerprint string            `json:"fingerprint"`
+		Values      json.RawMessage   `json:"values"`
 	} `json:"alerts"`
 }
 
@@ -72,6 +74,26 @@ type event struct {
 var ruleName = regexp.MustCompile(`^[A-Za-z0-9À-ÖØ-öø-ÿ][A-Za-z0-9À-ÖØ-öø-ÿ ._()-]{0,63}$`)
 
 var severities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true, "info": true}
+
+// observed lê `values` (suposição sobre o Grafana) sem rejeitar o lote: só uma
+// entrada numérica finita vira valor; null, texto ou fora de faixa omitem.
+func observed(raw json.RawMessage) *float64 {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || len(m) != 1 {
+		return nil
+	}
+	for _, r := range m {
+		if len(r) == 0 || (r[0] != '-' && (r[0] < '0' || r[0] > '9')) {
+			return nil
+		}
+		var v float64
+		if json.Unmarshal(r, &v) != nil {
+			return nil
+		}
+		return &v
+	}
+	return nil
+}
 
 func FromGrafana(body []byte, o Options) ([]Alert, error) {
 	if !utf8.Valid(body) {
@@ -118,14 +140,11 @@ func FromGrafana(body []byte, o Options) ([]Alert, error) {
 		if end, err := time.Parse(time.RFC3339Nano, a.EndsAt); a.Status == "resolved" && err == nil && end.Year() > 1 {
 			d.EndsAt = end.UTC().Format(time.RFC3339Nano)
 		}
-		if t, err := strconv.ParseFloat(l["threshold"], 64); err == nil {
+		// hex (0x1p-2) a ParseFloat aceita, mas label de alerta não é lugar para isso
+		if t, err := strconv.ParseFloat(l["threshold"], 64); err == nil && !strings.ContainsAny(l["threshold"], "xX") && !math.IsNaN(t) && !math.IsInf(t, 0) {
 			d.Threshold = &t
 		}
-		if len(a.Values) == 1 {
-			for _, v := range a.Values {
-				d.ObservedValue = &v
-			}
-		}
+		d.ObservedValue = observed(a.Values)
 		id := a.Fingerprint + ":" + start.Format("20060102T150405Z") + ":" + a.Status
 		doc, err := json.Marshal(event{
 			Specversion: "1.0", ID: id, Source: source, Type: typ,
