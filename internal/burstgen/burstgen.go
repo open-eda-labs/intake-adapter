@@ -91,7 +91,8 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	start := time.Now().UTC().Truncate(time.Second)
 	starts := start.Format(time.RFC3339)
 
-	uniq := c.N - int(math.Round(float64(c.N)*c.Dup))
+	// ao menos um corpo único: N=1 com dup=0.5 arredondaria para zero e rnd.Intn(0) entra em pânico
+	uniq := max(1, c.N-int(math.Round(float64(c.N)*c.Dup)))
 	res := Result{Acked: map[string]bool{}}
 	bodies := make([][]byte, uniq)
 	ids := make([][]string, uniq)
