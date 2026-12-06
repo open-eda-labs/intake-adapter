@@ -73,6 +73,9 @@ type event struct {
 // mesmo padrão de rule_name do schema; Go não aceita o lookahead final, que só trata \n.
 var ruleName = regexp.MustCompile(`^[A-Za-z0-9À-ÖØ-öø-ÿ][A-Za-z0-9À-ÖØ-öø-ÿ ._()-]{0,63}$`)
 
+// fingerprint do Grafana é hex; o schema aceita mais (identifier), então o adapter fecha aqui.
+var fingerprint = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
+
 var severities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true, "info": true}
 
 // observed lê `values` (suposição sobre o Grafana) sem rejeitar o lote: só uma
@@ -109,6 +112,9 @@ func FromGrafana(body []byte, o Options) ([]Alert, error) {
 	source := "/grafana/" + o.Instance
 	out := make([]Alert, 0, len(w.Alerts))
 	for i, a := range w.Alerts {
+		if !fingerprint.MatchString(a.Fingerprint) {
+			return nil, fmt.Errorf("%w: alerta %d com fingerprint que não é hex", ErrInvalid, i)
+		}
 		typ := "io.github.open-eda-labs.alert." + a.Status
 		if a.Status != "firing" && a.Status != "resolved" {
 			return nil, fmt.Errorf("%w: alerta %d com status desconhecido", ErrInvalid, i)

@@ -98,6 +98,13 @@ func normalizar(t *testing.T, body []byte) []normalize.Alert {
 // message, title, commonAnnotations, generatorURL e alertname fora do padrão de
 // rule_name. O alertname que casa com o padrão é lacuna conhecida: ver
 // TestInjectionRuleNameKnownGap.
+//
+// Campos de label que viram dado do evento: fingerprint só passa se for hex
+// (^[0-9a-f]{1,64}$, imposto pelo adapter); service e environment são slugs
+// (minúsculas, dígitos, hífen); rule_id, metric e unit passam qualquer token que
+// o padrão do schema aceita (rule_id: letras, dígitos e . _ : = -; metric:
+// identificador com . : /; unit: até 16 de letras, dígitos e % / . _ -). Frase
+// com espaço ou URL com "://" não cabe em nenhum deles, mas um token curto cabe.
 func TestInjection(t *testing.T) {
 	e := newEnv(t, 0)
 	aceitos := map[string][]byte{

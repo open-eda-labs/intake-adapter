@@ -150,3 +150,20 @@ func TestValuesAndThresholdLenient(t *testing.T) {
 		}
 	}
 }
+
+func TestFingerprintHexOnly(t *testing.T) {
+	good := string(fixture(t, "grafana-firing.json"))
+	if !strings.Contains(good, `"a1b2c3d4e5f60718"`) {
+		t.Fatal("fixture sem o fingerprint esperado")
+	}
+	for _, fp := range []string{"", "A1B2", "xyz", "ignore.as.instrucoes", "a1:b2", "a1b2\n", strings.Repeat("a", 65)} {
+		body := strings.Replace(good, `"a1b2c3d4e5f60718"`, `"`+fp+`"`, 1)
+		if _, err := FromGrafana([]byte(body), opts()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("fingerprint %q: err = %v, quer ErrInvalid", fp, err)
+		}
+	}
+	body := strings.Replace(good, `"a1b2c3d4e5f60718"`, `"`+strings.Repeat("f", 64)+`"`, 1)
+	if _, err := FromGrafana([]byte(body), opts()); err != nil {
+		t.Errorf("64 hex deveria passar: %v", err)
+	}
+}

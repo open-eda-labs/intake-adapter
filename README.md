@@ -89,6 +89,7 @@ A imagem (`Dockerfile`) traz os dois binários: o adapter é o `ENTRYPOINT` e o 
 - O teto diário conta tentativas de despacho: duplicatas e despachos que falharam gastam uma unidade, alertas `throttled` não, e a contagem zera ao reiniciar o adapter.
 - A dedup é só pelo nome do Workflow: se o TTL do Argo apagar o Workflow, o mesmo id despacha de novo.
 - A auditoria não faz fsync, e adulterar a última linha é indetectável sem um checkpoint externo do último hash.
+- Campos vindos de labels só passam se casarem com o padrão do schema: `fingerprint` é hex (`^[0-9a-f]{1,64}$`, mais estrito que o schema), `service` e `environment` são slugs; `rule_id` (letras, dígitos e `. _ : = -`), `metric` e `unit` aceitam qualquer token que o padrão deles permite, então um token curto e hostil ali chega ao evento.
 - Lacuna do `rule_name`: texto que casa com o padrão do contrato passa para o evento e para o prompt do modelo. Decisão D-44 pendente com o Rafa.
 - O TLS com o Argo Server está sempre ligado; `INTAKE_ARGO_INSECURE=true` só pula a verificação do certificado.
 
