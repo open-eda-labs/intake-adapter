@@ -177,7 +177,7 @@ Ordem: a Tarefa 1 vem antes de tudo. As Tarefas 2 a 8 não dependem entre si e p
 - Produces:
   - `type Deps struct { Verify verify.Config; SigHeader, TsHeader string; MaxBody int64; Instance, Bucket string; Dispatcher dispatch.Dispatcher; Store payload.Store; Sem *limits.Semaphore; Cap *limits.DailyCap; Kill func() bool; Audit *audit.Log; Now func() time.Time }`
   - `func New(d Deps) http.Handler` (rota `POST /v1/grafana`, `GET /healthz`)
-  - decisões auditadas: `accepted`, `duplicate`, `dropped:kill_switch`, `dropped:daily_cap`, `rejected:schema`, `rejected:auth`, `rejected:size`, `throttled`, `error:dispatch`, `error:store`, `error:audit`
+  - decisões auditadas: `received`, `accepted`, `duplicate`, `dropped:kill_switch`, `dropped:daily_cap`, `rejected:schema`, `rejected:auth`, `rejected:size`, `throttled`, `error:dispatch`, `error:store`, `error:audit`
 
 - [ ] **Step 1: Testes** (servidor com `dispatch.Fake`, `payload.Memory`, `audit.New(&buf)`):
   - kill switch ligado: 200 e `dropped:kill_switch`; corpo acima de `MaxBody`: 413; assinatura inválida ou obsoleta: 401; sem cabeçalho de assinatura: 401;
@@ -187,7 +187,7 @@ Ordem: a Tarefa 1 vem antes de tudo. As Tarefas 2 a 8 não dependem entre si e p
   - falha de despacho: 502 e `error:dispatch`; depois da falha, reenviar o mesmo corpo despacha e dá 202; `Store.FailNext(1)`: 502, `error:store`, nenhum Workflow criado;
   - lote misto (um despacho falha, outro passa): 502 e as duas linhas de auditoria presentes, o alerta que passou fica despachado;
   - semáforo cheio: 429 e `throttled`; teto diário: 200 e `dropped:daily_cap`;
-  - **Review Focus 4:** `Audit` com `io.Writer` que falha: 5xx e nenhum Workflow criado antes da linha de auditoria do aceite (a auditoria do aceite é gravada antes do despacho confirmar? **Não:** grava `accepted` depois do `Submit` ok; se essa gravação falha, 500 e o reenvio vira `duplicate`, o que é aceito e documentado num comentário `shortcut:`);
+  - **Review Focus 4:** cada alerta ganha uma linha `received` antes de qualquer efeito e uma linha de desfecho depois; com `Audit` sobre um `io.Writer` que falha, a requisição devolve 500, nenhum Workflow é criado se a falha foi no `received`, e um evento já despachado nunca fica sem ao menos a linha `received`;
   - nenhuma linha de auditoria nem log contém texto do corpo (canário `CANARIO-D3` nas annotations).
 - [ ] **Step 2: Implementar** o fluxo exato da seção "Fluxo de uma entrega" do design e o resumo do lote (502 > 429 > 202 > 200).
 - [ ] **Step 3:** `go test -race ./internal/server/` passa; commit.
