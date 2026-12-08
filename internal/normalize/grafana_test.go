@@ -137,6 +137,12 @@ func TestValuesAndThresholdLenient(t *testing.T) {
 		"thr-NaN":       {`"threshold": "0.5"`, `"threshold": "NaN"`},
 		"thr-Inf":       {`"threshold": "0.5"`, `"threshold": "Inf"`},
 		"thr-+Inf":      {`"threshold": "0.5"`, `"threshold": "+Inf"`},
+		"thr--Inf":      {`"threshold": "0.5"`, `"threshold": "-Inf"`},
+		"values-bool":   {`"values": {"B": 1.84}`, `"values": {"B": true}`},
+		"values-array":  {`"values": {"B": 1.84}`, `"values": {"B": [1]}`},
+		"values-objeto": {`"values": {"B": 1.84}`, `"values": {"B": {}}`},
+		"values-vazio":  {`"values": {"B": 1.84}`, `"values": {}`},
+		"values-lista":  {`"values": {"B": 1.84}`, `"values": [1]`},
 		"thr-hex":       {`"threshold": "0.5"`, `"threshold": "0x1p-2"`},
 	} {
 		_, m := one(t, []byte(strings.Replace(body, c[0], c[1], 1)))
@@ -165,5 +171,37 @@ func TestFingerprintHexOnly(t *testing.T) {
 	body := strings.Replace(good, `"a1b2c3d4e5f60718"`, `"`+strings.Repeat("f", 64)+`"`, 1)
 	if _, err := FromGrafana([]byte(body), opts()); err != nil {
 		t.Errorf("64 hex deveria passar: %v", err)
+	}
+}
+
+func TestObservedNumbers(t *testing.T) {
+	body := string(fixture(t, "grafana-firing.json"))
+	for lit, want := range map[string]float64{"-1.5": -1.5, "0": 0, "9": 9, "1e2": 100, "-0": 0} {
+		_, m := one(t, []byte(strings.Replace(body, `"values": {"B": 1.84}`, `"values": {"B": `+lit+`}`, 1)))
+		if got, ok := m["data"].(map[string]any)["observed_value"]; !ok || got != want {
+			t.Errorf("values %s: observed_value = %v (%v), quer %v", lit, got, ok, want)
+		}
+	}
+}
+
+// Só resolved com fim de verdade leva ends_at: o contrato exige o campo em resolved,
+// então tempo zero ou texto ilegível reprovam o alerta; firing nunca o leva.
+func TestEndsAtOnlyForRealResolved(t *testing.T) {
+	firing := string(fixture(t, "grafana-firing.json"))
+	resolved := string(fixture(t, "grafana-resolved.json"))
+	const real = `"endsAt": "2026-11-14T14:40:00Z"`
+	_, m := one(t, []byte(strings.Replace(firing, `"endsAt": "0001-01-01T00:00:00Z"`, real, 1)))
+	if v, ok := m["data"].(map[string]any)["ends_at"]; ok {
+		t.Errorf("firing com endsAt real levou ends_at %v", v)
+	}
+	for nome, end := range map[string]string{"zero": "0001-01-01T00:00:00Z", "ilegível": "ontem", "vazio": ""} {
+		_, err := FromGrafana([]byte(strings.Replace(resolved, real, `"endsAt": "`+end+`"`, 1)), opts())
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("resolved com endsAt %s: err = %v, quer ErrInvalid", nome, err)
+		}
+	}
+	_, m = one(t, []byte(strings.Replace(resolved, real, `"endsAt": "0002-01-01T00:00:00Z"`, 1)))
+	if v := m["data"].(map[string]any)["ends_at"]; v != "0002-01-01T00:00:00Z" {
+		t.Errorf("resolved com ano 2: ends_at = %v", v)
 	}
 }

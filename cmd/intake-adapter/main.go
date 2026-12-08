@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -99,19 +100,31 @@ func loadConfig(getenv func(string) string) (config, error) {
 	return c, errors.Join(errs...)
 }
 
+// main só liga o sinal de parada ao processo; o resto é testado em exec e run.
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "intake-adapter:", err)
-		os.Exit(1)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := exec(ctx, os.Getenv, os.Stdout, os.Stderr)
+	stop() // os.Exit não roda defer
+	os.Exit(code)
 }
 
-func run() error {
-	c, err := loadConfig(os.Getenv)
+// exec roda o adapter até ctx acabar e devolve o código de saída do processo.
+func exec(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
+	if err := run(ctx, getenv, stdout, stderr); err != nil {
+		fmt.Fprintln(stderr, "intake-adapter:", err)
+		return 1
+	}
+	return 0
+}
+
+// run sobe o adapter e serve até ctx acabar; a auditoria vai para o arquivo de
+// INTAKE_AUDIT_FILE ou, vazio, para stdout; o log estruturado vai para stderr.
+func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) error {
+	c, err := loadConfig(getenv)
 	if err != nil {
 		return fmt.Errorf("configuração inválida:\n%w", err)
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 
 	// contexto próprio: o sinal de parada não pode cortar despachos em voo durante o Shutdown
 	disp, err := dispatch.NewArgo(context.Background(), c.argo)
@@ -122,7 +135,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log := audit.New(os.Stdout)
+	log := audit.New(stdout)
 	if c.auditFile != "" {
 		if log, err = audit.Open(c.auditFile); err != nil {
 			return fmt.Errorf("auditoria: %w", err)
@@ -130,30 +143,37 @@ func run() error {
 		defer log.Close()
 	}
 
-	srv := &http.Server{
-		Addr: c.addr,
-		Handler: server.New(server.Deps{
-			Verify:    verify.Config{Secret: c.secret, RequireTimestamp: c.requireTS, Window: 5 * time.Minute},
-			SigHeader: c.sigHeader, TsHeader: c.tsHeader, MaxBody: c.maxBody,
-			Instance: c.instance, Bucket: c.bucket,
-			Dispatcher: disp, Store: store,
-			Sem: limits.NewSemaphore(c.maxInflight), Cap: limits.NewDailyCap(c.dailyCap, time.Now),
-			Kill: limits.KillSwitch(c.killFile), Audit: log, Logger: logger,
-		}),
+	srv := newHTTPServer(c.addr, server.New(server.Deps{
+		Verify:    verify.Config{Secret: c.secret, RequireTimestamp: c.requireTS, Window: 5 * time.Minute},
+		SigHeader: c.sigHeader, TsHeader: c.tsHeader, MaxBody: c.maxBody,
+		Instance: c.instance, Bucket: c.bucket,
+		Dispatcher: disp, Store: store,
+		Sem: limits.NewSemaphore(c.maxInflight), Cap: limits.NewDailyCap(c.dailyCap, time.Now),
+		Kill: limits.KillSwitch(c.killFile), Audit: log, Logger: logger,
+	}))
+	if !c.requireTS {
+		logger.Warn("INTAKE_REQUIRE_TIMESTAMP=false: assinatura só do corpo, sem janela contra replay")
+	}
+	return serve(ctx, srv, logger)
+}
+
+// newHTTPServer fixa os timeouts contra conexões penduradas.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	if !c.requireTS {
-		logger.Warn("INTAKE_REQUIRE_TIMESTAMP=false: assinatura só do corpo, sem janela contra replay")
-	}
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+// serve escuta até falhar ou até ctx acabar; então para com até 30 s para os pedidos em voo.
+func serve(ctx context.Context, srv *http.Server, logger *slog.Logger) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	logger.Info("ouvindo", "addr", c.addr)
+	logger.Info("ouvindo", "addr", srv.Addr)
 	select {
 	case err := <-errc:
 		return err

@@ -86,14 +86,11 @@ func observed(raw json.RawMessage) *float64 {
 		return nil
 	}
 	for _, r := range m {
-		if len(r) == 0 || (r[0] != '-' && (r[0] < '0' || r[0] > '9')) {
-			return nil
-		}
-		var v float64
+		var v *float64 // aceita só número: null vira nil, texto, booleano e estruturas dão erro
 		if json.Unmarshal(r, &v) != nil {
 			return nil
 		}
-		return &v
+		return v
 	}
 	return nil
 }
@@ -143,7 +140,8 @@ func FromGrafana(body []byte, o Options) ([]Alert, error) {
 			StartsAt: start.Format(time.RFC3339Nano), Metric: l["metric"], Unit: l["unit"],
 		}
 		// firing traz endsAt 0001-01-01; só resolved tem fim de verdade
-		if end, err := time.Parse(time.RFC3339Nano, a.EndsAt); a.Status == "resolved" && err == nil && end.Year() > 1 {
+		// endsAt ilegível dá o tempo zero (ano 1), então o teste de ano cobre o erro de Parse também
+		if end, _ := time.Parse(time.RFC3339Nano, a.EndsAt); a.Status == "resolved" && end.Year() > 1 {
 			d.EndsAt = end.UTC().Format(time.RFC3339Nano)
 		}
 		// hex (0x1p-2) a ParseFloat aceita, mas label de alerta não é lugar para isso

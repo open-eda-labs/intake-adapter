@@ -42,9 +42,7 @@ func Check(cfg Config, tsHeader, sigHeader string, body []byte) error {
 		}
 		// em segundos inteiros: Duration satura perto de 292 anos e deixaria passar ts absurdo
 		d := now().Unix() - sec
-		if d < 0 {
-			d = -d
-		}
+		d = max(d, -d)                                  // módulo
 		if d < 0 || d > int64(cfg.Window/time.Second) { // d < 0: -MinInt64 estoura
 			return ErrStale
 		}

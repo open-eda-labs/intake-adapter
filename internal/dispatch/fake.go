@@ -38,7 +38,7 @@ func (f *Fake) Submit(_ context.Context, name string, params map[string]string) 
 		f.failNext--
 		return errors.New("injected")
 	}
-	if f.failRate > 0 && f.rnd.Float64() < f.failRate {
+	if f.rnd.Float64() < f.failRate {
 		return errors.New("injected")
 	}
 	if _, ok := f.params[name]; ok {

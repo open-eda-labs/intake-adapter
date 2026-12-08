@@ -138,3 +138,44 @@ func TestBatchThrottledAndDispatchErrorIs502(t *testing.T) {
 	e.fake.FailNext(1)
 	e.want(t, e.post(batch(t, "f1", "f2")), 502, "received", "received", "error:dispatch", "throttled")
 }
+
+// probe guarda quanto tempo restava no contexto de cada chamada externa.
+type probe struct{ submit, put time.Duration }
+
+func (p *probe) Submit(ctx context.Context, _ string, _ map[string]string) error {
+	d, _ := ctx.Deadline()
+	p.submit = time.Until(d)
+	return nil
+}
+
+func (p *probe) Put(ctx context.Context, _ string, _ []byte) error {
+	d, _ := ctx.Deadline()
+	p.put = time.Until(d)
+	return nil
+}
+
+func TestCallTimeoutDefaults(t *testing.T) {
+	// zero cai no padrão de 10 s; qualquer valor positivo, até 1 ns, vale como veio.
+	for nome, c := range map[string]struct {
+		timeout  time.Duration
+		min, max time.Duration
+	}{
+		"zero usa o padrão":   {0, 9 * time.Second, callTimeout},
+		"negativo usa padrão": {-time.Second, 9 * time.Second, callTimeout},
+		"1 ns vale como veio": {1, -time.Hour, time.Second},
+	} {
+		p := &probe{}
+		e := newEnv(t, func(d *Deps) { d.Dispatcher, d.Store, d.CallTimeout = p, p, c.timeout })
+		e.post(batch(t, "f1"))
+		for what, got := range map[string]time.Duration{"submit": p.submit, "put": p.put} {
+			if got < c.min || got > c.max {
+				t.Errorf("%s/%s: restava %s, esperava entre %s e %s", nome, what, got, c.min, c.max)
+			}
+		}
+	}
+}
+
+func TestNilKillNeverDrops(t *testing.T) {
+	e := newEnv(t, func(d *Deps) { d.Kill = nil })
+	e.want(t, e.post(batch(t, "f1")), 202, "received", "accepted")
+}

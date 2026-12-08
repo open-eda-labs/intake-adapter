@@ -3,11 +3,14 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"math/rand"
+	"net"
 	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	workflowpkg "github.com/argoproj/argo-workflows/v4/pkg/apiclient/workflow"
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -158,5 +161,56 @@ func TestNewArgoValida(t *testing.T) {
 	// grpc.NewClient não disca na construção: config completa monta sem rede.
 	if d, err := NewArgo(context.Background(), ArgoConfig{Server: "argo:2746", Token: "t", Namespace: "argo", Template: "t"}); err != nil || d == nil {
 		t.Fatalf("NewArgo = %v, %v", d, err)
+	}
+}
+
+// O token nunca pode ir em texto claro: a primeira coisa na conexão tem de ser o
+// ClientHello do TLS (0x16), não o preâmbulo HTTP/2.
+func TestNewArgoUsesTLS(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	first := make(chan byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		b := make([]byte, 1)
+		if _, err := conn.Read(b); err == nil {
+			first <- b[0]
+		}
+	}()
+	d, err := NewArgo(context.Background(), ArgoConfig{Server: ln.Addr().String(), Token: "t", Namespace: "argo", Template: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = d.Submit(ctx, "n", nil)
+	select {
+	case b := <-first:
+		if b != 0x16 {
+			t.Errorf("primeiro byte = %#x, queria 0x16 (TLS)", b)
+		}
+	default:
+		t.Error("nenhuma conexão recebida")
+	}
+}
+
+// zeroSource faz Float64 devolver exatamente 0, a borda de "sorteio < taxa".
+type zeroSource struct{}
+
+func (zeroSource) Int63() int64 { return 0 }
+func (zeroSource) Seed(int64)   {}
+
+func TestFakeFailRateZeroNeverFails(t *testing.T) {
+	f := NewFake(0, 1)
+	f.rnd = rand.New(zeroSource{})
+	if err := f.Submit(context.Background(), "n", nil); err != nil {
+		t.Fatalf("taxa 0 falhou com sorteio 0: %v", err)
 	}
 }

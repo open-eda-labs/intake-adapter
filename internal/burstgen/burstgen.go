@@ -42,6 +42,9 @@ type Config struct {
 	Redeliver float64
 	Seed      int64
 	Client    *http.Client
+
+	// pause substitui sleep nas esperas entre tentativas; só os testes o definem.
+	pause func(ctx context.Context, d time.Duration) bool
 }
 
 // Result é o que o cliente vê. Lost e DuplicateWorkflows exigem a auditoria e
@@ -76,14 +79,19 @@ type alert struct {
 	Fingerprint string            `json:"fingerprint"`
 }
 
+// defaultClient guarda conexões ociosas para a rajada e limita cada tentativa a 10 s.
+func defaultClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 64
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+}
+
 func Run(ctx context.Context, c Config) (Result, error) {
 	if c.N <= 0 || c.Batch <= 0 || c.Duration <= 0 || c.Dup < 0 || c.Dup >= 1 || c.Redeliver < 0 || c.Redeliver > 1 {
 		return Result{}, fmt.Errorf("burstgen: parâmetros inválidos (n=%d batch=%d duration=%s dup=%v redeliver=%v)", c.N, c.Batch, c.Duration, c.Dup, c.Redeliver)
 	}
 	if c.Client == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConnsPerHost = 64
-		c.Client = &http.Client{Transport: tr, Timeout: 10 * time.Second}
+		c.Client = defaultClient()
 	}
 	rnd := rand.New(rand.NewSource(c.Seed))
 	// tag da rodada no fingerprint: rodadas repetidas contra o mesmo cluster não colidem
@@ -122,9 +130,9 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	}
 	rnd.Shuffle(len(seq), func(i, j int) { seq[i], seq[j] = seq[j], seq[i] })
 	// reentrega na primeira posição de cada corpo sorteado
-	redeliver := map[int]bool{}
+	extra := map[int]int{} // entregas a mais por posição
 	for _, u := range rnd.Perm(uniq)[:min(uniq, int(math.Round(float64(c.N)*c.Redeliver)))] {
-		redeliver[slices.Index(seq, u)] = true
+		extra[slices.Index(seq, u)] = 1
 	}
 
 	var (
@@ -138,7 +146,7 @@ func Run(ctx context.Context, c Config) (Result, error) {
 			if !sleep(ctx, time.Until(t0.Add(c.Duration*time.Duration(i)/time.Duration(c.N)))) {
 				return
 			}
-			for range 1 + btoi(redeliver[i]) {
+			for range 1 + extra[i] {
 				code, l := c.deliver(ctx, bodies[u])
 				mu.Lock()
 				lats = append(lats, l...)
@@ -161,20 +169,26 @@ func Run(ctx context.Context, c Config) (Result, error) {
 		})
 	}
 	wg.Wait()
-	if len(lats) > 0 {
-		slices.Sort(lats)
-		res.P95ms = float64(lats[int(math.Ceil(0.95*float64(len(lats))))-1].Microseconds()) / 1000
-	}
+	res.P95ms = p95ms(lats)
 	return res, ctx.Err()
+}
+
+// p95ms é o percentil 95 por posto mais próximo, em milissegundos; 0 sem amostras.
+func p95ms(lats []time.Duration) float64 {
+	if len(lats) == 0 {
+		return 0
+	}
+	s := slices.Sorted(slices.Values(lats))
+	return float64(s[int(math.Ceil(0.95*float64(len(s))))-1].Microseconds()) / 1000
 }
 
 // deliver repete em 429, 5xx e erro de rede, como o Grafana, e devolve o último
 // status (0 se nem houve resposta) e a latência de cada tentativa.
 func (c Config) deliver(ctx context.Context, body []byte) (int, []time.Duration) {
 	var lats []time.Duration
-	code := 0
+	var code int
 	for a := range maxAttempts {
-		if a > 0 && !sleep(ctx, backoff<<(a-1)) {
+		if a > 0 && !c.wait(ctx, backoff<<(a-1)) {
 			break
 		}
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
@@ -201,9 +215,17 @@ func (c Config) deliver(ctx context.Context, body []byte) (int, []time.Duration)
 	return code, lats
 }
 
+func (c Config) wait(ctx context.Context, d time.Duration) bool {
+	if c.pause != nil {
+		return c.pause(ctx, d)
+	}
+	return sleep(ctx, d)
+}
+
+// sleep dorme d e diz se pôde: false se o contexto já acabou ou acabou no meio.
 func sleep(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
+	if ctx.Err() != nil {
+		return false
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -213,11 +235,4 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
