@@ -379,7 +379,7 @@ func TestServeLeavesNoGoroutine(t *testing.T) {
 	for range 100 {
 		dump.Reset()
 		_ = pprof.Lookup("goroutine").WriteTo(&dump, 1)
-		if !strings.Contains(dump.String(), "serve.func1") {
+		if !strings.Contains(dump.String(), "main.serve.func1") {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
