@@ -11,8 +11,8 @@ Implementado e testado em processo (`go test -race ./...`), mas ainda não execu
 1. O Grafana faz `POST /v1/grafana` (e `GET /healthz` responde 200).
 2. Com o kill switch ligado, o adapter responde 200 e descarta. Senão, lê o corpo (limite `INTAKE_MAX_BODY`) e confere o HMAC.
 3. Normaliza cada alerta do lote para um CloudEvent do contrato `triage-contract`; o id do evento define o nome do Workflow.
-4. Grava o corpo bruto no MinIO (payload store) e só então despacha: o Workflow nunca aponta para um dataref inexistente.
-5. Chama `SubmitWorkflow` na API gRPC do Argo Server com o nome `triage-<hash>` (40 hex do SHA-256 de fonte e id). Nome repetido (`AlreadyExists`) vira `duplicate`: a dedup é do próprio Argo.
+4. Grava no MinIO (payload store) o corpo bruto (`grafana/<dia>/<sha256>.json`) e, por alerta, o evento normalizado (`events/<sha256 do id>.json`), e só então despacha: o Workflow nunca aponta para um dataref ou event-ref inexistente. Falha em qualquer gravação responde 502 com `error:store` e não despacha.
+5. Chama `SubmitWorkflow` na API gRPC do Argo Server com o nome `triage-<hash>` (40 hex do SHA-256 de fonte e id) e os parâmetros `event-id`, `dataref` (corpo bruto), `event-ref` (`s3://bucket/events/<hash>.json`, o evento normalizado) e `traceparent`. Nome repetido (`AlreadyExists`) vira `duplicate`: a dedup é do próprio Argo.
 6. Cada decisão vai para o arquivo de auditoria; limites de tempestade (semáforo de `INTAKE_MAX_INFLIGHT`, teto diário) respondem 429 ou descartam.
 
 ## Variáveis de ambiente

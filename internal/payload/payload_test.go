@@ -29,6 +29,17 @@ func TestKey(t *testing.T) {
 	}
 }
 
+func TestEventKey(t *testing.T) {
+	// sha256("a") conhecido
+	want := "events/ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb.json"
+	if k := EventKey("a"); k != want {
+		t.Fatalf("EventKey = %s", k)
+	}
+	if EventKey("b") == EventKey("a") {
+		t.Fatal("id diferente, mesma chave")
+	}
+}
+
 func validEvent(t *testing.T) map[string]any {
 	raw, err := os.ReadFile("../contract/examples.yaml")
 	if err != nil {

@@ -19,7 +19,7 @@ kubectl -n lab rollout status deploy/intake-adapter
 ```
 
   O `set image` diverge do kustomize: o próximo `make up` volta à tag `pendente`. Quando a imagem for publicada, troque `newTag` e `digest` no `k8s/kustomization.yaml` do lab-infra.
-- WorkflowTemplate `alert-triage` no namespace `argo` (é onde os Workflows nascem e o Role do adapter vale), ou um substituto que não faz nada, com o mesmo nome (o padrão de `INTAKE_TEMPLATE`). Ele precisa aceitar os parâmetros `event-id`, `dataref` e `traceparent`. O template real, construído depois no agent-workflows, o substitui sob o mesmo nome. Fixe a imagem como o lab-infra fixa as suas (tag mais digest, ver a tabela "Versões pinadas" do README dele, onde o curl está em `curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93`). Para o `busybox`, confira no Docker Hub a tag estável mais nova e seu digest do índice multi-arquitetura e preencha `<tag>` e `<digest>` antes de aplicar (não há digest do busybox conferido no lab-infra, e aqui ele não é inventado):
+- WorkflowTemplate `alert-triage` no namespace `argo` (é onde os Workflows nascem e o Role do adapter vale), ou um substituto que não faz nada, com o mesmo nome (o padrão de `INTAKE_TEMPLATE`). Ele precisa aceitar os parâmetros `event-id`, `dataref`, `event-ref` (evento normalizado em `events/<sha256 do id>.json`, no mesmo bucket) e `traceparent`. O template real, construído depois no agent-workflows, o substitui sob o mesmo nome. Fixe a imagem como o lab-infra fixa as suas (tag mais digest, ver a tabela "Versões pinadas" do README dele, onde o curl está em `curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93`). Para o `busybox`, confira no Docker Hub a tag estável mais nova e seu digest do índice multi-arquitetura e preencha `<tag>` e `<digest>` antes de aplicar (não há digest do busybox conferido no lab-infra, e aqui ele não é inventado):
 
 ```bash
 kubectl -n argo apply -f - <<'YAML'
@@ -30,7 +30,7 @@ metadata:
 spec:
   entrypoint: main
   arguments:
-    parameters: [{name: event-id}, {name: dataref}, {name: traceparent}]
+    parameters: [{name: event-id}, {name: dataref}, {name: event-ref}, {name: traceparent}]
   templates:
     - name: main
       container:

@@ -23,6 +23,12 @@ func Key(now time.Time, body []byte) string {
 	return "grafana/" + now.UTC().Format("2006-01-02") + "/" + hex.EncodeToString(sum[:]) + ".json"
 }
 
+// EventKey é a chave do evento normalizado: o sha256 do id, um objeto por alerta.
+func EventKey(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return "events/" + hex.EncodeToString(sum[:]) + ".json"
+}
+
 func DataRef(bucket, key string) string { return "s3://" + bucket + "/" + key }
 
 // Memory é o Store dos testes.

@@ -173,22 +173,30 @@ func (q *request) received(alerts []normalize.Alert) ([]item, bool) {
 	return items, true
 }
 
-// store grava o corpo antes do despacho: Workflow nenhum nasce apontando para
-// um dataref inexistente. Devolve false, com error:store de cada alerta, se falhar.
+// store grava o corpo bruto e, por alerta, o evento normalizado antes do
+// despacho: Workflow nenhum nasce apontando para dataref ou event-ref
+// inexistente. Devolve false, com error:store de cada alerta, se algum Put falhar.
 func (q *request) store(ctx context.Context, items []item, key string, body []byte) bool {
-	s := q.s
-	putCtx, cancel := context.WithTimeout(ctx, s.CallTimeout)
-	putErr := s.Store.Put(putCtx, key, body)
-	cancel()
-	if putErr == nil {
+	err := q.put(ctx, key, body)
+	for i := 0; err == nil && i < len(items); i++ {
+		err = q.put(ctx, payload.EventKey(items[i].a.ID), items[i].a.Doc)
+	}
+	if err == nil {
 		return true
 	}
 	// só o código, nunca a mensagem: ela pode citar endpoint, chave ou texto do emissor
-	s.Logger.Error("payload não gravado", "event_ids", eventIDs(items), "code", errCode(putErr))
+	q.s.Logger.Error("payload não gravado", "event_ids", eventIDs(items), "code", errCode(err))
 	for _, it := range items {
 		q.record(it.entry("error:store"))
 	}
 	return false
+}
+
+// put é um Store.Put com o limite de tempo de cada chamada externa.
+func (q *request) put(ctx context.Context, key string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, q.s.CallTimeout)
+	defer cancel()
+	return q.s.Store.Put(ctx, key, body)
 }
 
 // dispatchAll despacha cada alerta, audita a decisão e devolve o código HTTP do lote.
@@ -227,7 +235,10 @@ func (s *server) handle(ctx context.Context, it item, ref string) string {
 	ctx, cancel := context.WithTimeout(ctx, s.CallTimeout)
 	defer cancel()
 	// shortcut: sem disjuntor, cada alerta tenta o Argo mesmo com ele fora; subir para um disjuntor se a rajada contra o cluster mostrar fila de timeouts
-	err := s.Dispatcher.Submit(ctx, it.name, map[string]string{"event-id": it.a.ID, "dataref": ref, "traceparent": it.tp})
+	err := s.Dispatcher.Submit(ctx, it.name, map[string]string{
+		"event-id": it.a.ID, "dataref": ref, "traceparent": it.tp,
+		"event-ref": payload.DataRef(s.Bucket, payload.EventKey(it.a.ID)),
+	})
 	switch {
 	case err == nil:
 		return "accepted"

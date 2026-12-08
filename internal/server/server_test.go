@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -230,12 +231,19 @@ func TestNewThenDuplicate(t *testing.T) {
 	}
 	key := payload.Key(t0, body)
 	p := e.fake.Params(name)
-	if len(p) != 3 || p["event-id"] != id("a1b2c3d4e5f60718") ||
+	evRef := payload.DataRef("alert-payloads", payload.EventKey(id("a1b2c3d4e5f60718")))
+	if len(p) != 4 || p["event-ref"] != evRef || p["event-id"] != id("a1b2c3d4e5f60718") ||
 		p["dataref"] != payload.DataRef("alert-payloads", key) || !tpRe.MatchString(p["traceparent"]) {
 		t.Errorf("params = %v", p)
 	}
 	if got, ok := e.mem.Get(key); !ok || !bytes.Equal(got, body) {
 		t.Error("payload não gravado sob a chave do corpo")
+	}
+	var doc struct{ ID, Dataref, Traceparent string }
+	got, ok := e.mem.Get(payload.EventKey(p["event-id"]))
+	if err := json.Unmarshal(got, &doc); !ok || err != nil ||
+		doc.ID != p["event-id"] || doc.Dataref != p["dataref"] || doc.Traceparent != p["traceparent"] {
+		t.Errorf("evento normalizado = %s (ok=%v, err=%v)", got, ok, err)
 	}
 	ls := lines(t, e.audit.Bytes())
 	for _, l := range ls {
@@ -299,6 +307,36 @@ func TestStoreFailure(t *testing.T) {
 	e.want(t, e.post(batch(t, "f1", "f2")), 502, "received", "received", "error:store", "error:store")
 	if len(e.fake.Names()) != 0 {
 		t.Error("despachou sem payload gravado")
+	}
+}
+
+// eventFail faz falhar só os Put do evento normalizado.
+type eventFail struct{ *payload.Memory }
+
+func (s eventFail) Put(ctx context.Context, key string, b []byte) error {
+	if strings.HasPrefix(key, "events/") {
+		return errors.New("injected")
+	}
+	return s.Memory.Put(ctx, key, b)
+}
+
+func TestEventStoreFailure(t *testing.T) {
+	mem := payload.NewMemory()
+	e := newEnv(t, func(d *Deps) { d.Store = eventFail{mem} })
+	e.want(t, e.post(batch(t, "f1", "f2")), 502, "received", "received", "error:store", "error:store")
+	if len(e.fake.Names()) != 0 {
+		t.Error("despachou sem evento gravado")
+	}
+}
+
+func TestEventPerAlert(t *testing.T) {
+	e := newEnv(t, nil)
+	e.want(t, e.post(batch(t, "f1", "f2")), 202, "received", "received", "accepted", "accepted")
+	for _, fp := range []string{"f1", "f2"} {
+		got, ok := e.mem.Get(payload.EventKey(id(fp)))
+		if !ok || !strings.Contains(string(got), id(fp)) {
+			t.Errorf("evento %s não gravado: %s", fp, got)
+		}
 	}
 }
 
