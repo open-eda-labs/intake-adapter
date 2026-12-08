@@ -359,11 +359,15 @@ func TestAuditFailure(t *testing.T) {
 	t.Run("received falha", func(t *testing.T) {
 		w := &flaky{failAt: 1}
 		e := newEnv(t, func(d *Deps) { d.Audit = audit.New(w) })
-		if c := e.post(fixture(t)); c != 500 {
+		body := fixture(t)
+		if c := e.post(body); c != 500 {
 			t.Errorf("status = %d", c)
 		}
 		if len(e.fake.Names()) != 0 {
 			t.Error("despachou sem linha received")
+		}
+		if _, ok := e.mem.Get(payload.Key(t0, body)); ok {
+			t.Error("gravou o payload sem linha received")
 		}
 	})
 	t.Run("desfecho falha", func(t *testing.T) {

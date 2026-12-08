@@ -31,15 +31,17 @@ type Alert struct {
 	Doc        []byte
 }
 
+type grafanaAlert struct {
+	Status      string            `json:"status"`
+	Labels      map[string]string `json:"labels"`
+	StartsAt    string            `json:"startsAt"`
+	EndsAt      string            `json:"endsAt"`
+	Fingerprint string            `json:"fingerprint"`
+	Values      json.RawMessage   `json:"values"`
+}
+
 type webhook struct {
-	Alerts []struct {
-		Status      string            `json:"status"`
-		Labels      map[string]string `json:"labels"`
-		StartsAt    string            `json:"startsAt"`
-		EndsAt      string            `json:"endsAt"`
-		Fingerprint string            `json:"fingerprint"`
-		Values      json.RawMessage   `json:"values"`
-	} `json:"alerts"`
+	Alerts []grafanaAlert `json:"alerts"`
 }
 
 type data struct {
@@ -96,73 +98,106 @@ func observed(raw json.RawMessage) *float64 {
 }
 
 func FromGrafana(body []byte, o Options) ([]Alert, error) {
-	if !utf8.Valid(body) {
-		return nil, fmt.Errorf("%w: corpo não é UTF-8", ErrInvalid)
-	}
-	var w webhook
-	if err := json.Unmarshal(body, &w); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	if len(w.Alerts) == 0 {
-		return nil, fmt.Errorf("%w: sem alertas", ErrInvalid)
+	w, err := parseWebhook(body)
+	if err != nil {
+		return nil, err
 	}
 	source := "/grafana/" + o.Instance
 	out := make([]Alert, 0, len(w.Alerts))
 	for i, a := range w.Alerts {
-		if !fingerprint.MatchString(a.Fingerprint) {
-			return nil, fmt.Errorf("%w: alerta %d com fingerprint que não é hex", ErrInvalid, i)
-		}
-		typ := "io.github.open-eda-labs.alert." + a.Status
-		if a.Status != "firing" && a.Status != "resolved" {
-			return nil, fmt.Errorf("%w: alerta %d com status desconhecido", ErrInvalid, i)
-		}
-		start, err := time.Parse(time.RFC3339Nano, a.StartsAt)
+		al, err := toEvent(a, i, source, o)
 		if err != nil {
-			return nil, fmt.Errorf("%w: alerta %d com startsAt ilegível", ErrInvalid, i)
+			return nil, err
 		}
-		start = start.UTC()
-		l := a.Labels
-		ruleID := l["rule_id"]
-		if ruleID == "" {
-			ruleID = l["__alert_rule_uid__"]
-		}
-		name := l["alertname"]
-		if !ruleName.MatchString(name) {
-			name = ruleID
-		}
-		sev := l["severity"]
-		if !severities[sev] {
-			sev = "unknown"
-		}
-		d := data{
-			Fingerprint: a.Fingerprint, Service: l["service"], Environment: l["environment"],
-			RuleID: ruleID, RuleName: name, Severity: sev,
-			StartsAt: start.Format(time.RFC3339Nano), Metric: l["metric"], Unit: l["unit"],
-		}
-		// firing traz endsAt 0001-01-01; só resolved tem fim de verdade
-		// endsAt ilegível dá o tempo zero (ano 1), então o teste de ano cobre o erro de Parse também
-		if end, _ := time.Parse(time.RFC3339Nano, a.EndsAt); a.Status == "resolved" && end.Year() > 1 {
-			d.EndsAt = end.UTC().Format(time.RFC3339Nano)
-		}
-		// hex (0x1p-2) a ParseFloat aceita, mas label de alerta não é lugar para isso
-		if t, err := strconv.ParseFloat(l["threshold"], 64); err == nil && !strings.ContainsAny(l["threshold"], "xX") && !math.IsNaN(t) && !math.IsInf(t, 0) {
-			d.Threshold = &t
-		}
-		d.ObservedValue = observed(a.Values)
-		id := a.Fingerprint + ":" + start.Format("20060102T150405Z") + ":" + a.Status
-		doc, err := json.Marshal(event{
-			Specversion: "1.0", ID: id, Source: source, Type: typ,
-			Time: o.Now().UTC().Format(time.RFC3339Nano), DataContentType: "application/json",
-			Subject: d.Service, Traceparent: o.Traceparent(), DataRef: o.DataRef, Data: d,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%w: alerta %d: %v", ErrInvalid, i, err)
-		}
-		// a causa do Validate pode citar valores do emissor; fica fora da mensagem
-		if contract.Validate(doc) != nil {
-			return nil, fmt.Errorf("%w: alerta %d reprovado pelo contrato", ErrInvalid, i)
-		}
-		out = append(out, Alert{ID: id, Source: source, Doc: doc})
+		out = append(out, al)
 	}
 	return out, nil
+}
+
+func parseWebhook(body []byte) (webhook, error) {
+	var w webhook
+	if !utf8.Valid(body) {
+		return w, fmt.Errorf("%w: corpo não é UTF-8", ErrInvalid)
+	}
+	if err := json.Unmarshal(body, &w); err != nil {
+		return w, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if len(w.Alerts) == 0 {
+		return w, fmt.Errorf("%w: sem alertas", ErrInvalid)
+	}
+	return w, nil
+}
+
+// start confere fingerprint, status e startsAt, nessa ordem, e devolve o início em UTC.
+func (a grafanaAlert) start(i int) (time.Time, error) {
+	if !fingerprint.MatchString(a.Fingerprint) {
+		return time.Time{}, fmt.Errorf("%w: alerta %d com fingerprint que não é hex", ErrInvalid, i)
+	}
+	if a.Status != "firing" && a.Status != "resolved" {
+		return time.Time{}, fmt.Errorf("%w: alerta %d com status desconhecido", ErrInvalid, i)
+	}
+	start, err := time.Parse(time.RFC3339Nano, a.StartsAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: alerta %d com startsAt ilegível", ErrInvalid, i)
+	}
+	return start.UTC(), nil
+}
+
+// data monta o corpo do evento; só texto que passa pelos padrões do contrato sobrevive.
+func (a grafanaAlert) data(start time.Time) data {
+	l := a.Labels
+	ruleID := l["rule_id"]
+	if ruleID == "" {
+		ruleID = l["__alert_rule_uid__"]
+	}
+	name := l["alertname"]
+	if !ruleName.MatchString(name) {
+		name = ruleID
+	}
+	sev := l["severity"]
+	if !severities[sev] {
+		sev = "unknown"
+	}
+	d := data{
+		Fingerprint: a.Fingerprint, Service: l["service"], Environment: l["environment"],
+		RuleID: ruleID, RuleName: name, Severity: sev,
+		StartsAt: start.Format(time.RFC3339Nano), Metric: l["metric"], Unit: l["unit"],
+		Threshold: threshold(l["threshold"]), ObservedValue: observed(a.Values),
+	}
+	// firing traz endsAt 0001-01-01; só resolved tem fim de verdade
+	if end, _ := time.Parse(time.RFC3339Nano, a.EndsAt); a.Status == "resolved" && end.Year() > 1 {
+		d.EndsAt = end.UTC().Format(time.RFC3339Nano)
+	}
+	return d
+}
+
+// threshold lê o label como número finito; hex (0x1p-2) a ParseFloat aceita, mas label de alerta não é lugar para isso.
+func threshold(label string) *float64 {
+	t, err := strconv.ParseFloat(label, 64)
+	if err != nil || strings.ContainsAny(label, "xX") || math.IsNaN(t) || math.IsInf(t, 0) {
+		return nil
+	}
+	return &t
+}
+
+func toEvent(a grafanaAlert, i int, source string, o Options) (Alert, error) {
+	start, err := a.start(i)
+	if err != nil {
+		return Alert{}, err
+	}
+	d := a.data(start)
+	id := a.Fingerprint + ":" + start.Format("20060102T150405Z") + ":" + a.Status
+	doc, err := json.Marshal(event{
+		Specversion: "1.0", ID: id, Source: source, Type: "io.github.open-eda-labs.alert." + a.Status,
+		Time: o.Now().UTC().Format(time.RFC3339Nano), DataContentType: "application/json",
+		Subject: d.Service, Traceparent: o.Traceparent(), DataRef: o.DataRef, Data: d,
+	})
+	if err != nil {
+		return Alert{}, fmt.Errorf("%w: alerta %d: %v", ErrInvalid, i, err)
+	}
+	// a causa do Validate pode citar valores do emissor; fica fora da mensagem
+	if contract.Validate(doc) != nil {
+		return Alert{}, fmt.Errorf("%w: alerta %d reprovado pelo contrato", ErrInvalid, i)
+	}
+	return Alert{ID: id, Source: source, Doc: doc}, nil
 }

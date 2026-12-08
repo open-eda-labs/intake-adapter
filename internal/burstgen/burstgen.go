@@ -86,42 +86,77 @@ func defaultClient() *http.Client {
 	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
 }
 
+// Run dispara a rajada e devolve o que o cliente viu; o erro é o do contexto
+// (cancelamento no meio) ou dos parâmetros.
 func Run(ctx context.Context, c Config) (Result, error) {
-	if c.N <= 0 || c.Batch <= 0 || c.Duration <= 0 || c.Dup < 0 || c.Dup >= 1 || c.Redeliver < 0 || c.Redeliver > 1 {
-		return Result{}, fmt.Errorf("burstgen: parâmetros inválidos (n=%d batch=%d duration=%s dup=%v redeliver=%v)", c.N, c.Batch, c.Duration, c.Dup, c.Redeliver)
+	if err := c.validate(); err != nil {
+		return Result{}, err
 	}
 	if c.Client == nil {
 		c.Client = defaultClient()
 	}
-	rnd := rand.New(rand.NewSource(c.Seed))
+	res, lats := c.execute(ctx, newPlan(c, rand.New(rand.NewSource(c.Seed))))
+	res.P95ms = p95ms(lats)
+	return res, ctx.Err()
+}
+
+func (c Config) validate() error {
+	if c.N <= 0 || c.Batch <= 0 || c.Duration <= 0 || c.Dup < 0 || c.Dup >= 1 || c.Redeliver < 0 || c.Redeliver > 1 {
+		return fmt.Errorf("burstgen: parâmetros inválidos (n=%d batch=%d duration=%s dup=%v redeliver=%v)", c.N, c.Batch, c.Duration, c.Dup, c.Redeliver)
+	}
+	return nil
+}
+
+// plan é a rajada decidida de antemão: os corpos únicos, os ids de cada um, a
+// ordem das N entregas e as reentregas extras por posição.
+type plan struct {
+	bodies [][]byte
+	ids    [][]string
+	seq    []int       // corpo (índice em bodies) de cada posição
+	extra  map[int]int // entregas a mais por posição
+}
+
+// newPlan consome rnd nesta ordem: tag, duplicatas, embaralhamento, reentregas.
+func newPlan(c Config, rnd *rand.Rand) plan {
 	// tag da rodada no fingerprint: rodadas repetidas contra o mesmo cluster não colidem
 	tag := fmt.Sprintf("%08x", rnd.Uint32())
 	start := time.Now().UTC().Truncate(time.Second)
-	starts := start.Format(time.RFC3339)
-
 	// ao menos um corpo único: N=1 com dup=0.5 arredondaria para zero e rnd.Intn(0) entra em pânico
 	uniq := max(1, c.N-int(math.Round(float64(c.N)*c.Dup)))
-	res := Result{Acked: map[string]bool{}}
-	bodies := make([][]byte, uniq)
-	ids := make([][]string, uniq)
+	p := plan{bodies: make([][]byte, uniq), ids: make([][]string, uniq)}
 	for u := range uniq {
-		as := make([]alert, c.Batch)
-		for k := range as {
-			fp := fmt.Sprintf("%s%05x%03x", tag, u, k)
-			as[k] = alert{
-				Status: "firing", StartsAt: starts, EndsAt: "0001-01-01T00:00:00Z", Fingerprint: fp,
-				Labels: map[string]string{
-					"alertname": "Rajada sintética", "rule_id": "burst-synthetic",
-					"service": "demo-service", "environment": "lab", "severity": "info",
-				},
-			}
-			// mesmo formato de id do normalize: <fingerprint>:<startsAt compacto>:<status>
-			ids[u] = append(ids[u], fp+":"+start.Format("20060102T150405Z")+":firing")
-		}
-		bodies[u], _ = json.Marshal(map[string]any{"receiver": "intake-adapter", "status": "firing", "alerts": as})
-		res.IDs = append(res.IDs, ids[u]...)
+		p.bodies[u], p.ids[u] = synthetic(c.Batch, tag, start, u)
 	}
-	seq := make([]int, c.N)
+	p.seq = shuffledSeq(c.N, uniq, rnd)
+	p.extra = redeliveries(p.seq, uniq, int(math.Round(float64(c.N)*c.Redeliver)), rnd)
+	return p
+}
+
+// synthetic monta o corpo único u, com batch alertas, e os ids que o adapter vai derivar dele.
+func synthetic(batch int, tag string, start time.Time, u int) ([]byte, []string) {
+	starts := start.Format(time.RFC3339)
+	as := make([]alert, batch)
+	ids := make([]string, batch)
+	for k := range as {
+		fp := fmt.Sprintf("%s%05x%03x", tag, u, k)
+		as[k] = alert{
+			Status: "firing", StartsAt: starts, EndsAt: "0001-01-01T00:00:00Z", Fingerprint: fp,
+			Labels: map[string]string{
+				"alertname": "Rajada sintética", "rule_id": "burst-synthetic",
+				"service": "demo-service", "environment": "lab", "severity": "info",
+			},
+		}
+		// mesmo formato de id do normalize: <fingerprint>:<startsAt compacto>:<status>
+		ids[k] = fp + ":" + start.Format("20060102T150405Z") + ":firing"
+	}
+	body, _ := json.Marshal(map[string]any{"receiver": "intake-adapter", "status": "firing", "alerts": as})
+	return body, ids
+}
+
+// shuffledSeq dá a ordem das n entregas: cada um dos uniq corpos ao menos uma
+// vez, o resto sorteado como duplicata exata, tudo embaralhado.
+func shuffledSeq(n, uniq int, rnd *rand.Rand) []int {
+	seq := make([]int, n)
 	for i := range seq {
 		seq[i] = i
 		if i >= uniq {
@@ -129,48 +164,62 @@ func Run(ctx context.Context, c Config) (Result, error) {
 		}
 	}
 	rnd.Shuffle(len(seq), func(i, j int) { seq[i], seq[j] = seq[j], seq[i] })
-	// reentrega na primeira posição de cada corpo sorteado
-	extra := map[int]int{} // entregas a mais por posição
-	for _, u := range rnd.Perm(uniq)[:min(uniq, int(math.Round(float64(c.N)*c.Redeliver)))] {
+	return seq
+}
+
+// redeliveries sorteia até count corpos para reenviar na primeira posição em que aparecem.
+func redeliveries(seq []int, uniq, count int, rnd *rand.Rand) map[int]int {
+	extra := map[int]int{}
+	for _, u := range rnd.Perm(uniq)[:min(uniq, count)] {
 		extra[slices.Index(seq, u)] = 1
 	}
+	return extra
+}
 
+// count soma uma resposta ao resultado: 202 é aceito, 200 duplicata, o resto
+// falha; qualquer 2xx confirma os ids do corpo. Quem chama segura o mutex.
+func (r *Result) count(code int, ids []string) {
+	r.Sent++
+	switch {
+	case code == http.StatusAccepted:
+		r.Accepted++
+	case code == http.StatusOK:
+		r.Duplicate++
+	default:
+		r.Failed++
+	}
+	if code/100 == 2 {
+		for _, id := range ids {
+			r.Acked[id] = true
+		}
+	}
+}
+
+// execute agenda as entregas do plano ao longo de Duration e espera todas.
+func (c Config) execute(ctx context.Context, p plan) (Result, []time.Duration) {
 	var (
 		mu   sync.Mutex
 		lats []time.Duration
 		wg   sync.WaitGroup
 	)
+	res := Result{Acked: map[string]bool{}, IDs: slices.Concat(p.ids...)}
 	t0 := time.Now()
-	for i, u := range seq {
+	for i, u := range p.seq {
 		wg.Go(func() {
 			if !sleep(ctx, time.Until(t0.Add(c.Duration*time.Duration(i)/time.Duration(c.N)))) {
 				return
 			}
-			for range 1 + extra[i] {
-				code, l := c.deliver(ctx, bodies[u])
+			for range 1 + p.extra[i] {
+				code, l := c.deliver(ctx, p.bodies[u])
 				mu.Lock()
 				lats = append(lats, l...)
-				res.Sent++
-				switch {
-				case code == http.StatusAccepted:
-					res.Accepted++
-				case code == http.StatusOK:
-					res.Duplicate++
-				default:
-					res.Failed++
-				}
-				if code/100 == 2 {
-					for _, id := range ids[u] {
-						res.Acked[id] = true
-					}
-				}
+				res.count(code, p.ids[u])
 				mu.Unlock()
 			}
 		})
 	}
 	wg.Wait()
-	res.P95ms = p95ms(lats)
-	return res, ctx.Err()
+	return res, lats
 }
 
 // p95ms é o percentil 95 por posto mais próximo, em milissegundos; 0 sem amostras.

@@ -109,27 +109,9 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256(body)
 		q.sum = hex.EncodeToString(sum[:])
 	}
-	reject := func(decision string, code int) {
+	if decision, code := s.gate(r, body, readErr); decision != "" {
 		q.record(audit.Entry{Decision: decision})
 		q.reply(w, code)
-	}
-
-	// 200 e não erro: o Grafana não entra em tempestade de retries com o sistema desligado de propósito
-	if s.Kill() {
-		reject("dropped:kill_switch", http.StatusOK)
-		return
-	}
-	var tooBig *http.MaxBytesError
-	if errors.As(readErr, &tooBig) {
-		reject("rejected:size", http.StatusRequestEntityTooLarge)
-		return
-	}
-	if readErr != nil { // corpo interrompido no meio: não há o que validar
-		reject("rejected:schema", http.StatusBadRequest)
-		return
-	}
-	if verify.Check(s.Verify, r.Header.Get(s.TsHeader), r.Header.Get(s.SigHeader), body) != nil {
-		reject("rejected:auth", http.StatusUnauthorized)
 		return
 	}
 	key := payload.Key(q.now, body)
@@ -139,39 +121,81 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 		Now: func() time.Time { return q.now }, Traceparent: newTraceparent,
 	})
 	if err != nil {
-		reject("rejected:schema", http.StatusBadRequest)
+		q.record(audit.Entry{Decision: "rejected:schema"})
+		q.reply(w, http.StatusBadRequest)
 		return
 	}
+	items, ok := q.received(alerts)
+	if !ok {
+		q.reply(w, http.StatusInternalServerError)
+		return
+	}
+	if !q.store(r.Context(), items, key, body) {
+		q.reply(w, http.StatusBadGateway)
+		return
+	}
+	q.reply(w, q.dispatchAll(r.Context(), items, ref))
+}
 
-	// received de todo o lote antes de qualquer efeito: sem essa linha, nada acontece
+// gate decide se o corpo já barra a entrega, antes de normalizar: devolve a
+// decisão e o código HTTP, ou "" se pode seguir. A ordem importa: o kill switch
+// vem antes de qualquer validação do corpo, e a assinatura antes do schema.
+func (s *server) gate(r *http.Request, body []byte, readErr error) (decision string, code int) {
+	// 200 e não erro: o Grafana não entra em tempestade de retries com o sistema desligado de propósito
+	if s.Kill() {
+		return "dropped:kill_switch", http.StatusOK
+	}
+	var tooBig *http.MaxBytesError
+	if errors.As(readErr, &tooBig) {
+		return "rejected:size", http.StatusRequestEntityTooLarge
+	}
+	if readErr != nil { // corpo interrompido no meio: não há o que validar
+		return "rejected:schema", http.StatusBadRequest
+	}
+	if verify.Check(s.Verify, r.Header.Get(s.TsHeader), r.Header.Get(s.SigHeader), body) != nil {
+		return "rejected:auth", http.StatusUnauthorized
+	}
+	return // zero valores: "" na decisão deixa a entrega seguir
+}
+
+// received audita o lote inteiro antes de qualquer efeito: sem essa linha, nada
+// acontece. Devolve false se a auditoria falhar.
+func (q *request) received(alerts []normalize.Alert) ([]item, bool) {
 	items := make([]item, len(alerts))
 	for i, a := range alerts {
 		it := item{a: a, tp: traceparentOf(a.Doc), name: dispatch.Name(a.Source, a.ID)}
 		items[i] = it
 		q.record(it.entry("received"))
 		if q.auditFailed {
-			q.reply(w, http.StatusInternalServerError)
-			return
+			return nil, false
 		}
 	}
+	return items, true
+}
 
-	// payload antes do despacho: Workflow nenhum nasce apontando para um dataref inexistente
-	putCtx, cancel := context.WithTimeout(r.Context(), s.CallTimeout)
+// store grava o corpo antes do despacho: Workflow nenhum nasce apontando para
+// um dataref inexistente. Devolve false, com error:store de cada alerta, se falhar.
+func (q *request) store(ctx context.Context, items []item, key string, body []byte) bool {
+	s := q.s
+	putCtx, cancel := context.WithTimeout(ctx, s.CallTimeout)
 	putErr := s.Store.Put(putCtx, key, body)
 	cancel()
-	if putErr != nil {
-		// só o código, nunca a mensagem: ela pode citar endpoint, chave ou texto do emissor
-		s.Logger.Error("payload não gravado", "event_ids", eventIDs(items), "code", errCode(putErr))
-		for _, it := range items {
-			q.record(it.entry("error:store"))
-		}
-		q.reply(w, http.StatusBadGateway)
-		return
+	if putErr == nil {
+		return true
 	}
+	// só o código, nunca a mensagem: ela pode citar endpoint, chave ou texto do emissor
+	s.Logger.Error("payload não gravado", "event_ids", eventIDs(items), "code", errCode(putErr))
+	for _, it := range items {
+		q.record(it.entry("error:store"))
+	}
+	return false
+}
 
+// dispatchAll despacha cada alerta, audita a decisão e devolve o código HTTP do lote.
+func (q *request) dispatchAll(ctx context.Context, items []item, ref string) int {
 	var failed, throttled, accepted bool
 	for _, it := range items {
-		d := s.handle(r.Context(), it, ref)
+		d := q.s.handle(ctx, it, ref)
 		failed = failed || d == "error:dispatch"
 		throttled = throttled || d == "throttled"
 		accepted = accepted || d == "accepted"
@@ -180,13 +204,13 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case failed:
-		q.reply(w, http.StatusBadGateway)
+		return http.StatusBadGateway
 	case throttled:
-		q.reply(w, http.StatusTooManyRequests)
+		return http.StatusTooManyRequests
 	case accepted:
-		q.reply(w, http.StatusAccepted)
+		return http.StatusAccepted
 	default:
-		q.reply(w, http.StatusOK)
+		return http.StatusOK
 	}
 }
 
