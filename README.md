@@ -95,8 +95,7 @@ A imagem (`Dockerfile`) traz os dois binários: o adapter é o `ENTRYPOINT` e o 
 
 ## Pendências
 
-- Os digests das bases do `Dockerfile` foram lidos do Docker Hub e do gcr.io em 2026-12-06, mas a imagem nunca foi construída (sem Docker na sessão): conferir com `docker build .` e com o job `image` do CI.
-- Fixar as actions do CI por SHA.
+- Os digests das bases do `Dockerfile` foram lidos do Docker Hub e do gcr.io em 2026-12-06; a imagem foi construída e testada numa sessão em 2026-12-09 (185 MB) e rodou no ensaio em k3d de 2026-12-10. Falta publicar (`v0.1.0`, workflow de release).
 
 ## Contexto
 

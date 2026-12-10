@@ -16,9 +16,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # Pendência registrada: fixar as actions por SHA (como no agent-workflows).
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - run: go vet ./...
@@ -27,7 +26,6 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      # Pendência registrada: fixar as actions por SHA (como no agent-workflows).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       # Só constrói (sem push, sem login): pega erro de Dockerfile antes de a imagem ir ao registry.
       - run: docker build --tag intake-adapter:ci .
