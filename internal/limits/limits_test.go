@@ -11,7 +11,8 @@ import (
 
 func TestSemaphore(t *testing.T) {
 	s := NewSemaphore(2)
-	if !s.TryAcquire() || !s.TryAcquire() {
+	first, second := s.TryAcquire(), s.TryAcquire()
+	if !first || !second {
 		t.Fatal("dois primeiros deviam passar")
 	}
 	if s.TryAcquire() {
@@ -117,7 +118,9 @@ func TestKillSwitch(t *testing.T) {
 	if !k() {
 		t.Fatal("com arquivo devia ser verdadeiro")
 	}
-	os.Remove(p)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
 	if k() {
 		t.Fatal("removido devia voltar a falso")
 	}

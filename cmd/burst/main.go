@@ -54,7 +54,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		secret = getenv("INTAKE_SECRET")
 	}
 	if secret == "" {
-		fmt.Fprintln(stderr, "burst: segredo vazio; use -secret ou INTAKE_SECRET")
+		_, _ = fmt.Fprintln(stderr, "burst: segredo vazio; use -secret ou INTAKE_SECRET")
 		return 2
 	}
 	c.Secret = []byte(secret)
@@ -64,7 +64,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	defer stop()
 	res, err := burstgen.Run(ctx, c)
 	if err != nil {
-		fmt.Fprintln(stderr, "burst:", err)
+		_, _ = fmt.Fprintln(stderr, "burst:", err)
 		return 1
 	}
 	res.Note = "lost e duplicate_workflows exigem a auditoria e os Workflows do cluster; o cliente sozinho não os calcula"

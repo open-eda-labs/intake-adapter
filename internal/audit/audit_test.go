@@ -62,10 +62,10 @@ func TestOpenResumesChain(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		l.Close()
+		_ = l.Close()
 	}
 	f, _ := os.Open(p)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := Verify(f); err != nil {
 		t.Fatal(err)
 	}

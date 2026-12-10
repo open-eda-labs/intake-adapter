@@ -69,7 +69,7 @@ func post(t *testing.T, e *env, body []byte) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return resp.StatusCode
 }
 

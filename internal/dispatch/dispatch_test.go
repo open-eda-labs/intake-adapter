@@ -171,14 +171,14 @@ func TestNewArgoUsesTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	first := make(chan byte, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		b := make([]byte, 1)
 		if _, err := conn.Read(b); err == nil {
 			first <- b[0]

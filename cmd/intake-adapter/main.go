@@ -111,7 +111,7 @@ func main() {
 // exec roda o adapter até ctx acabar e devolve o código de saída do processo.
 func exec(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
 	if err := run(ctx, getenv, stdout, stderr); err != nil {
-		fmt.Fprintln(stderr, "intake-adapter:", err)
+		_, _ = fmt.Fprintln(stderr, "intake-adapter:", err)
 		return 1
 	}
 	return 0
@@ -140,7 +140,8 @@ func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writ
 		if log, err = audit.Open(c.auditFile); err != nil {
 			return fmt.Errorf("auditoria: %w", err)
 		}
-		defer log.Close()
+		// O Append escreve direto no arquivo, sem buffer: o erro do Close não perde linha.
+		defer func() { _ = log.Close() }()
 	}
 
 	srv := newHTTPServer(c.addr, server.New(server.Deps{

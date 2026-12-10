@@ -180,10 +180,10 @@ func redeliveries(seq []int, uniq, count int, rnd *rand.Rand) map[int]int {
 // falha; qualquer 2xx confirma os ids do corpo. Quem chama segura o mutex.
 func (r *Result) count(code int, ids []string) {
 	r.Sent++
-	switch {
-	case code == http.StatusAccepted:
+	switch code {
+	case http.StatusAccepted:
 		r.Accepted++
-	case code == http.StatusOK:
+	case http.StatusOK:
 		r.Duplicate++
 	default:
 		r.Failed++
@@ -253,7 +253,7 @@ func (c Config) deliver(ctx context.Context, body []byte) (int, []time.Duration)
 		code = 0
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			code = resp.StatusCode
 		}
 		lats = append(lats, time.Since(t))

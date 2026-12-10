@@ -135,17 +135,17 @@ func freeAddr(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	return ln.Addr().String()
 }
 
 // sobe roda run em segundo plano e espera o /healthz responder.
 type sobe struct {
-	addr           string
-	out, err       *syncBuf
-	cancel         context.CancelFunc
-	done           chan error
-	killFile, auth string
+	addr     string
+	out, err *syncBuf
+	cancel   context.CancelFunc
+	done     chan error
+	killFile string
 }
 
 func start(t *testing.T, extra map[string]string) *sobe {
@@ -163,7 +163,7 @@ func start(t *testing.T, extra map[string]string) *sobe {
 	go func() { s.done <- run(ctx, envOf(m), s.out, s.err) }()
 	for range 200 {
 		if r, err := http.Get("http://" + s.addr + "/healthz"); err == nil {
-			r.Body.Close()
+			_ = r.Body.Close()
 			return s
 		}
 		select {
@@ -207,7 +207,7 @@ func (s *sobe) post(t *testing.T, body []byte, hdr map[string]string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return resp.StatusCode
 }
 
@@ -289,7 +289,7 @@ func TestRunStartupErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer busy.Close()
+	defer func() { _ = busy.Close() }()
 	for nome, c := range map[string]struct {
 		env  map[string]string
 		want string
@@ -347,7 +347,7 @@ func TestServeWaitsForInflightRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	// cabeçalho completo e corpo pela metade: o handler fica lendo o corpo
 	_, _ = io.WriteString(conn, "POST /v1/grafana HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
 	time.Sleep(100 * time.Millisecond)
@@ -357,7 +357,7 @@ func TestServeWaitsForInflightRequests(t *testing.T) {
 		t.Fatalf("run voltou com pedido em voo: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	conn.Close()
+	_ = conn.Close()
 	select {
 	case err := <-s.done:
 		if err != nil {
@@ -379,7 +379,7 @@ func TestServeLeavesNoGoroutine(t *testing.T) {
 	for range 100 {
 		dump.Reset()
 		_ = pprof.Lookup("goroutine").WriteTo(&dump, 1)
-		if !strings.Contains(dump.String(), "main.serve.func1") {
+		if !strings.Contains(dump.String(), "intake-adapter.serve.func1") {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
