@@ -9,7 +9,7 @@ Atalho registrado, de saída: o Deployment sobe com `INTAKE_ARGO_INSECURE=true` 
 ## Pré-requisitos
 
 - Notebook de pé com `make up` feito (k3s, Argo com 2 réplicas do argo-server, MinIO) e `export KUBECONFIG=~/.kube/lab-infra.yaml`.
-- Imagem do adapter disponível ao k3s. O Deployment aponta para `ghcr.io/open-eda-labs/intake-adapter` com a tag provisória `pendente` (kustomization do lab-infra), então enquanto a imagem não é publicada ele fica em `ImagePullBackOff`. Para o G-P3, construa e importe local e troque a imagem do Deployment (a imagem ainda não foi construída em lugar nenhum, ver README, "Pendências"):
+- Imagem do adapter disponível ao k3s. O Deployment aponta para `ghcr.io/open-eda-labs/intake-adapter` com a tag provisória `pendente` (kustomization do lab-infra), então enquanto a imagem não é publicada ele fica em `ImagePullBackOff`. Para o G-P3, construa e importe local e troque a imagem do Deployment (ou publique pela tag `v0.1.0` e fixe tag e digest no lab-infra):
 
 ```bash
 docker build -t ghcr.io/open-eda-labs/intake-adapter:dev .
@@ -19,25 +19,7 @@ kubectl -n lab rollout status deploy/intake-adapter
 ```
 
   O `set image` diverge do kustomize: o próximo `make up` volta à tag `pendente`. Quando a imagem for publicada, troque `newTag` e `digest` no `k8s/kustomization.yaml` do lab-infra.
-- WorkflowTemplate `alert-triage` no namespace `argo` (é onde os Workflows nascem e o Role do adapter vale), ou um substituto que não faz nada, com o mesmo nome (o padrão de `INTAKE_TEMPLATE`). Ele precisa aceitar os parâmetros `event-id`, `dataref`, `event-ref` (evento normalizado em `events/<sha256 do id>.json`, no mesmo bucket) e `traceparent`. O template real, construído depois no agent-workflows, o substitui sob o mesmo nome. Fixe a imagem como o lab-infra fixa as suas (tag mais digest, ver a tabela "Versões pinadas" do README dele, onde o curl está em `curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93`). Para o `busybox`, confira no Docker Hub a tag estável mais nova e seu digest do índice multi-arquitetura e preencha `<tag>` e `<digest>` antes de aplicar (não há digest do busybox conferido no lab-infra, e aqui ele não é inventado):
-
-```bash
-kubectl -n argo apply -f - <<'YAML'
-apiVersion: argoproj.io/v1alpha1
-kind: WorkflowTemplate
-metadata:
-  name: alert-triage
-spec:
-  entrypoint: main
-  arguments:
-    parameters: [{name: event-id}, {name: dataref}, {name: event-ref}, {name: traceparent}]
-  templates:
-    - name: main
-      container:
-        image: busybox:<tag>@sha256:<digest>
-        command: [echo, "{{workflow.parameters.event-id}}"]
-YAML
-```
+- WorkflowTemplate `alert-triage` no namespace `argo` (é onde os Workflows nascem e o Role do adapter vale): o template real do `agent-workflows` (`kubectl -n argo apply -f workflows/rbac.yaml -f workflows/alert-triage.yaml`, mais o Secret `slack-webhook` com a chave `url`; ver o README de lá). Ele aceita `event-id`, `dataref`, `event-ref` e `traceparent`. Sem modelo alcançável a triagem publica `failed (model_error)`, o que não afeta o G-P3.
 
 - O segredo HMAC que o `make up` gerou, para assinar os testes e para o contact point do Grafana (nada disto vai ao Git):
 
@@ -91,7 +73,7 @@ INTAKE_SECRET="$SECRET" go run ./cmd/burst -url http://localhost:8080/v1/grafana
   -n 500 -duration 10s -dup 0.20 -redeliver 0.05 | tee /tmp/burst1.json
 ```
 
-O JSON traz `sent`, `accepted`, `duplicate`, `failed`, `p95_ms`; `lost` e `duplicate_workflows` ficam nulos: o passo 4 os calcula. Anote a hora de início. O port-forward entra no caminho do `p95_ms`: registre isso na tabela. Alternativa sem port-forward: um pod no namespace `lab` rotulado `app=grafana` rodando `/usr/local/bin/burst` da imagem do adapter (`kubectl -n lab run burst --labels=app=grafana --rm -i --restart=Never --image=ghcr.io/open-eda-labs/intake-adapter:dev --env=INTAKE_SECRET="$SECRET" --command -- /usr/local/bin/burst -url http://intake-adapter.lab.svc:8080/v1/grafana ...`).
+O JSON traz `sent`, `accepted`, `duplicate`, `failed`, `p95_ms`; `lost` e `duplicate_workflows` ficam nulos: o passo 4 os calcula. Anote a hora de início. O port-forward entra no caminho do `p95_ms`: registre isso na tabela. Alternativa sem port-forward: um pod no namespace `lab` rotulado `app=grafana` rodando `/usr/local/bin/burst` da imagem do adapter. O namespace aplica o PodSecurity `restricted`, então o `kubectl run` precisa do `securityContext` por `--overrides` (o mesmo do item 8 de "A confirmar"); sem ele o pod é recusado com `violates PodSecurity "restricted:latest"`.
 
 ### 4. Comparar o cliente, a auditoria e o Argo
 
@@ -136,12 +118,20 @@ Este adapter chama `SubmitWorkflow` do Argo Server, que cria o Workflow na próp
 
 1. **Código gRPC de colisão de nome no Argo v4.1.6.** Esperado `AlreadyExists`; o mapeamento passa por `httpToStatusError` e não tem trace. Como confirmar: rode o passo 2 duas vezes e veja `duplicate` na segunda linha da auditoria, sem `error:dispatch`. Se aparecer `error:dispatch`, o log `despacho falhou` traz o `event_id` e o código gRPC real (`kubectl -n lab logs deploy/intake-adapter | grep 'despacho falhou'`); ajuste o mapeamento em `internal/dispatch`.
 2. **TLS e InsecureSkipVerify contra o Argo Server do lab-infra.** O manifest já sobe com `INTAKE_ARGO_INSECURE=true` (atalho registrado). Confirme que o certificado é mesmo autoassinado e que o TLS está ligado: `kubectl -n argo port-forward svc/argo-server 2746:2746 &` e `openssl s_client -connect localhost:2746 </dev/null | tee /tmp/tls.txt`. Para testar sem o atalho: `kubectl -n lab set env deploy/intake-adapter INTAKE_ARGO_INSECURE=false` e repetir o passo 2; erro de certificado em `error:dispatch` confirma o autoassinado. Decida entre manter `true` (só no lab) e montar a CA; o `make up` volta ao `true`.
-3. **Cabeçalhos HMAC reais do Grafana e se há timestamp.** Contact point de teste apontando para um pod de eco que imprima os cabeçalhos. Compare com `INTAKE_SIG_HEADER` e `INTAKE_TS_HEADER` e com o esquema `<ts>:<corpo>`. Se o Grafana não enviar timestamp, `INTAKE_REQUIRE_TIMESTAMP=false` é o único caminho e fica sem janela contra replay: registre como risco.
+3. **Cabeçalhos HMAC reais do Grafana e se há timestamp.** Contact point de teste apontando para um pod de eco que imprima os cabeçalhos. No Grafana 13 o teste de contact point saiu de `/api/alertmanager/grafana/config/api/v1/receivers/test` (agora responde que o endpoint foi removido) e vai para `POST /apis/notifications.alerting.grafana.app/v1beta1/namespaces/default/receivers/<nome em base64>/test`. Compare com `INTAKE_SIG_HEADER` e `INTAKE_TS_HEADER` e com o esquema `<ts>:<corpo>`. Se o Grafana não enviar timestamp, `INTAKE_REQUIRE_TIMESTAMP=false` é o único caminho e fica sem janela contra replay: registre como risco.
 4. **Rótulos e `values` num webhook real do Grafana.** No mesmo eco, confira `__alert_rule_uid__`, `rule_id`, `alertname`, `service`, `environment`, `severity`, o formato de `values` (objeto, nulo ou ausente) e se o `fingerprint` é hex (o adapter rejeita o que não for) contra o que `internal/normalize` espera. Corpo real que o adapter rejeitar aparece como `rejected:schema`.
 5. **Política de TTL e arquivo do Argo e o efeito na dedup.** `kubectl -n argo get cm workflow-controller-configmap -o yaml` (campos `ttlStrategy`, `persistence`, `archive`). Se o TTL apaga o Workflow antes de a janela de reentrega do Grafana acabar, o mesmo id despacha de novo. Teste: apague o Workflow do passo 2 e reenvie o mesmo corpo; espera-se um novo `accepted`, o que confirma o limite.
-6. **Bucket e credenciais do MinIO.** `kubectl -n lab logs deploy/intake-adapter` sem `error:store` após o passo 2, e o objeto presente: `kubectl -n lab port-forward svc/minio 9000:9000 &` e `mc ls <alias>/alert-payloads`. O adapter usa a credencial root do MinIO (atalho registrado no lab-infra), então a checagem de que ele só escreve nesse bucket não se aplica até haver um usuário próprio.
+6. **Bucket e credenciais do MinIO.** `kubectl -n lab logs deploy/intake-adapter` sem `error:store` após o passo 2, e o objeto presente: `kubectl -n lab port-forward svc/minio 9000:9000 &` e `mc ls <alias>/alert-payloads`. O adapter usa o próprio usuário, só com `PutObject` no bucket (Job `minio-users` do lab-infra).
 7. **Os logs do adapter mostram `event_id` e código gRPC.** Provoque uma falha (passo 5, ou `kubectl -n argo scale deploy/argo-server --replicas=0` por alguns segundos e um webhook) e confira que as linhas `despacho falhou` e `payload não gravado` trazem `event_id` e `code` (por exemplo `Unavailable` ou `DeadlineExceeded`), sem mensagem de erro nem texto do alerta. Depois, `kubectl -n argo scale deploy/argo-server --replicas=2`.
-8. **A NetworkPolicy do adapter.** O port-forward do passo 1 funciona com a política que só admite `app=grafana`? Um pod sem esse rótulo é recusado? `kubectl -n lab run teste --rm -i --restart=Never --image=curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 --command -- curl -m 5 -si http://intake-adapter.lab.svc:8080/healthz` deve falhar por timeout; o mesmo com `--labels=app=grafana` deve dar 200.
+8. **A NetworkPolicy do adapter.** O port-forward do passo 1 funciona com a política que só admite `app=grafana`? Um pod sem esse rótulo é recusado? O namespace aplica o PodSecurity `restricted`, por isso o `securityContext` vai por `--overrides`:
+
+```bash
+O='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"t","image":"curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93","command":["curl","-m","5","-si","http://intake-adapter.lab.svc:8080/healthz"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+kubectl -n lab run teste --rm -i --restart=Never --image=curlimages/curl:8.23.0 --overrides="$O"
+kubectl -n lab run teste --labels=app=grafana --rm -i --restart=Never --image=curlimages/curl:8.23.0 --overrides="$O"
+```
+
+  O primeiro deve falhar (no ensaio, `Connection refused`: o kube-router do k3s rejeita em vez de descartar); o segundo deve dar 200.
 
 ## Registro dos resultados
 
@@ -164,3 +154,28 @@ Este adapter chama `SubmitWorkflow` do Argo Server, que cria o Workflow na próp
 | Bucket e objeto no MinIO | a registrar | |
 | Logs do adapter mostram `event_id` e código gRPC, sem texto do alerta | sim | |
 | NetworkPolicy: pod sem `app=grafana` recusado | recusado | |
+
+## Ensaio em k3d (2026-12-10, sem valor de gate)
+
+Fora do ambiente-alvo: k3d v1.37.2 na sessão cloud, `make up` do lab-infra, imagens locais, um nó só, template `alert-triage` real sem modelo. Serve para achar defeito no roteiro e no código antes do dia 3; os números oficiais saem do ultrabook.
+
+| Critério | Ensaio |
+| --- | --- |
+| Rajada sem falha do cliente (`failed`) | 0 em 5 rodadas de 525 envios |
+| Workflows == ids distintos aceitos | 400 == 400 em todas |
+| Workflows duplicados | 0 |
+| Eventos perdidos | 0 |
+| `p95_ms`, 2 réplicas, pelo port-forward | 76 (primeira rodada, adapter recém-reiniciado) e 22 |
+| `p95_ms`, 1 réplica | 16 |
+| Perda na queda de uma réplica | 0; nenhum `error:dispatch`; 1 `throttled` reenviado pelo cliente |
+| Linhas `error:*` (rodada limpa) | 0 |
+| `throttled` com `INTAKE_MAX_INFLIGHT` 4, 16 e 64 | 29 (p95 40 ms), 0 a 1, 0 |
+| Código de colisão de nome | `AlreadyExists` (a dedup é só pelo nome: a segunda entrega deu `duplicate` sem `error:dispatch`) |
+| TLS com o Argo Server | TLS 1.3, autoassinado (`O = ArgoProj`); com `INTAKE_ARGO_INSECURE=false`, `error:dispatch` e `code: Unavailable` |
+| Cabeçalhos HMAC do Grafana / timestamp | Grafana 13.0.2 manda `X-Grafana-Alerting-Signature` (hex, sem `sha256=`) e `X-Grafana-Alerting-Timestamp`; assinatura aceita pelo adapter |
+| Rótulos e `values` do corpo real | rótulos da regra mais `alertname` e `grafana_folder`; `values` objeto (`{"A": 1}`); fingerprint hex de 16. Não vem `__alert_rule_uid__`: sem o rótulo `rule_id` na regra, o corpo cai em `rejected:schema` (o teste de contact point, sem `rule_id`, caiu). Uma regra real com `rule_id` virou Workflow |
+| TTL do Argo e dedup | ConfigMap do controller vazio e nenhum `ttlStrategy` nos templates: Workflows ficam até alguém apagar. Apagado, o mesmo id volta a despachar (`202`) |
+| Bucket e objeto no MinIO | objetos em `events/` e `grafana/`; com o MinIO fora, `error:store` e log `payload não gravado` com `code: DeadlineExceeded` |
+| Logs com `event_id` e código, sem texto do alerta | sim (`despacho falhou` e `payload não gravado`) |
+| NetworkPolicy: pod sem `app=grafana` recusado | recusado (`Connection refused`); com o rótulo, 200; o port-forward passa |
+
