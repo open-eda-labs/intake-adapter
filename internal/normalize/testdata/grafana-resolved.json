@@ -1,0 +1,42 @@
+{
+  "receiver": "intake-adapter",
+  "status": "resolved",
+  "orgId": 1,
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "Latência p95 alta (demo-service)",
+        "__alert_rule_uid__": "demo-latency-p95",
+        "service": "demo-service",
+        "environment": "lab",
+        "severity": "high",
+        "metric": "http_server_requests_seconds",
+        "unit": "s",
+        "threshold": "0.5"
+      },
+      "annotations": {
+        "summary": "Latência acima do limite",
+        "description": "Texto livre do emissor"
+      },
+      "startsAt": "2026-11-14T14:20:00Z",
+      "endsAt": "2026-11-14T14:40:00Z",
+      "generatorURL": "http://grafana.lab/alerting/grafana/demo-latency-p95/view",
+      "fingerprint": "a1b2c3d4e5f60718",
+      "silenceURL": "http://grafana.lab/alerting/silence/new",
+      "dashboardURL": "",
+      "panelURL": "",
+      "values": {"B": 1.84}
+    }
+  ],
+  "groupLabels": {},
+  "commonLabels": {"service": "demo-service"},
+  "commonAnnotations": {},
+  "externalURL": "http://grafana.lab/",
+  "version": "1",
+  "groupKey": "{}:{}",
+  "truncatedAlerts": 0,
+  "title": "[RESOLVED] Latência p95 alta",
+  "state": "ok",
+  "message": "texto livre"
+}
