@@ -1,4 +1,4 @@
-# Cópia de triage-contract@69d165e (examples/alert-event.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
+# Cópia de triage-contract@07802d1 (examples/alert-event.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
 - name: azure-monitor-firing
   valid: true
   doc:
@@ -490,3 +490,107 @@
       observed_value: 1.84
       threshold: 0.5
       unit: s
+- name: github-ci-failed
+  valid: true
+  doc:
+    specversion: '1.0'
+    id: open-eda-labs/pay-command-ms:12345678901:1
+    source: /github/open-eda-labs
+    type: io.github.open-eda-labs.ci.failed
+    time: '2026-12-26T16:02:11Z'
+    datacontenttype: application/json
+    subject: pay-command-ms
+    traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    dataref: https://api.github.com/repos/open-eda-labs/pay-command-ms/actions/runs/12345678901
+    data:
+      repository: open-eda-labs/pay-command-ms
+      run_id: 12345678901
+      run_attempt: 1
+      workflow: .github/workflows/ci.yml
+      head_sha: 6e57a21c0ffee0ddba11c0ffee0ddba11c0ffee0
+      head_branch: main
+      started_at: '2026-12-26T15:58:40Z'
+- name: ci-failed-from-grafana-source
+  valid: false
+  rule:
+    - pattern
+  doc:
+    specversion: '1.0'
+    id: open-eda-labs/pay-command-ms:12345678901:1
+    source: /grafana/lab
+    type: io.github.open-eda-labs.ci.failed
+    time: '2026-12-26T16:02:11Z'
+    datacontenttype: application/json
+    traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    dataref: https://api.github.com/repos/open-eda-labs/pay-command-ms/actions/runs/12345678901
+    data:
+      repository: open-eda-labs/pay-command-ms
+      run_id: 12345678901
+      run_attempt: 1
+      workflow: .github/workflows/ci.yml
+      head_sha: 6e57a21c0ffee0ddba11c0ffee0ddba11c0ffee0
+      head_branch: main
+      started_at: '2026-12-26T15:58:40Z'
+- name: ci-failed-short-sha
+  valid: false
+  rule:
+    - pattern
+  doc:
+    specversion: '1.0'
+    id: open-eda-labs/pay-command-ms:12345678901:1
+    source: /github/open-eda-labs
+    type: io.github.open-eda-labs.ci.failed
+    time: '2026-12-26T16:02:11Z'
+    datacontenttype: application/json
+    traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    dataref: https://api.github.com/repos/open-eda-labs/pay-command-ms/actions/runs/12345678901
+    data:
+      repository: open-eda-labs/pay-command-ms
+      run_id: 12345678901
+      run_attempt: 1
+      workflow: .github/workflows/ci.yml
+      head_sha: 6e57a21
+      head_branch: main
+      started_at: '2026-12-26T15:58:40Z'
+- name: ci-failed-zero-attempt
+  valid: false
+  rule:
+    - minimum
+  doc:
+    specversion: '1.0'
+    id: open-eda-labs/pay-command-ms:12345678901:0
+    source: /github/open-eda-labs
+    type: io.github.open-eda-labs.ci.failed
+    time: '2026-12-26T16:02:11Z'
+    datacontenttype: application/json
+    traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    dataref: https://api.github.com/repos/open-eda-labs/pay-command-ms/actions/runs/12345678901
+    data:
+      repository: open-eda-labs/pay-command-ms
+      run_id: 12345678901
+      run_attempt: 0
+      workflow: .github/workflows/ci.yml
+      head_sha: 6e57a21c0ffee0ddba11c0ffee0ddba11c0ffee0
+      head_branch: main
+      started_at: '2026-12-26T15:58:40Z'
+- name: ci-failed-dot-dot-branch
+  valid: false
+  rule:
+    - pattern
+  doc:
+    specversion: '1.0'
+    id: open-eda-labs/pay-command-ms:12345678901:1
+    source: /github/open-eda-labs
+    type: io.github.open-eda-labs.ci.failed
+    time: '2026-12-26T16:02:11Z'
+    datacontenttype: application/json
+    traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    dataref: https://api.github.com/repos/open-eda-labs/pay-command-ms/actions/runs/12345678901
+    data:
+      repository: open-eda-labs/pay-command-ms
+      run_id: 12345678901
+      run_attempt: 1
+      workflow: .github/workflows/ci.yml
+      head_sha: 6e57a21c0ffee0ddba11c0ffee0ddba11c0ffee0
+      head_branch: feature/../main
+      started_at: '2026-12-26T15:58:40Z'

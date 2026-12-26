@@ -2,6 +2,8 @@
 package normalize
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,13 @@ import (
 
 	"github.com/open-eda-labs/intake-adapter/internal/contract"
 )
+
+// NewTraceparent é um traceparent W3C novo (versão 00), o início do trace de cada evento (D-12).
+func NewTraceparent() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b) // crypto/rand.Read nunca falha desde o Go 1.24
+	return "00-" + hex.EncodeToString(b[:16]) + "-" + hex.EncodeToString(b[16:]) + "-01"
+}
 
 // ErrInvalid marca entrada que nunca vai virar evento; o servidor responde 400.
 var ErrInvalid = errors.New("webhook inválido")

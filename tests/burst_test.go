@@ -98,13 +98,13 @@ func TestBurstADR0009(t *testing.T) {
 
 	lost := 0
 	for _, id := range res.IDs {
-		if !received[id] || (res.Acked[id] && !names[dispatch.Name(source, id)]) {
+		if !received[id] || (res.Acked[id] && !names[dispatch.Name("triage", source, id)]) {
 			lost++
 		}
 		if !received[id] {
 			t.Errorf("id %s sem linha received", id)
 		}
-		if !names[dispatch.Name(source, id)] {
+		if !names[dispatch.Name("triage", source, id)] {
 			t.Errorf("id %s sem Workflow", id)
 		}
 	}

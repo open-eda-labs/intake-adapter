@@ -1,4 +1,5 @@
-// Comando intake-adapter: recebe o webhook do Grafana e despacha no Argo.
+// Comando intake-adapter: recebe o webhook do Grafana e despacha no Argo. Com
+// INTAKE_GITHUB_REPOS, também consulta o GitHub atrás de CI que falhou (ADR-0023).
 // Toda a configuração vem de variáveis de ambiente (ver loadConfig).
 package main
 
@@ -11,13 +12,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/open-eda-labs/intake-adapter/internal/audit"
 	"github.com/open-eda-labs/intake-adapter/internal/dispatch"
+	"github.com/open-eda-labs/intake-adapter/internal/ghpoll"
 	"github.com/open-eda-labs/intake-adapter/internal/limits"
+	"github.com/open-eda-labs/intake-adapter/internal/normalize"
 	"github.com/open-eda-labs/intake-adapter/internal/payload"
 	"github.com/open-eda-labs/intake-adapter/internal/server"
 	"github.com/open-eda-labs/intake-adapter/internal/verify"
@@ -32,7 +37,15 @@ type config struct {
 	argo                                                     dispatch.ArgoConfig
 	minioEndpoint, minioAccess, minioSecret, bucket          string
 	minioSecure                                              bool
+	githubRepos                                              []string
+	githubToken, ciTemplate                                  string
 }
+
+// githubAPI é variável só para o teste apontar para um servidor local.
+var githubAPI = "https://api.github.com"
+
+// Mesmo padrão de repositório do contrato (ciData.repository).
+var repoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
 
 // loadConfig nunca põe valor de variável secreta numa mensagem de erro.
 func loadConfig(getenv func(string) string) (config, error) {
@@ -96,8 +109,36 @@ func loadConfig(getenv func(string) string) (config, error) {
 		minioSecret:   required("MINIO_SECRET_KEY"),
 		bucket:        str("MINIO_BUCKET", "alert-payloads"),
 		minioSecure:   boolean("MINIO_SECURE", true),
+		githubToken:   getenv("INTAKE_GITHUB_TOKEN"),
+		ciTemplate:    str("INTAKE_CI_TEMPLATE", "ci-fix"),
 	}
-	return c, errors.Join(errs...)
+	var err error
+	c.githubRepos, err = githubRepos(getenv("INTAKE_GITHUB_REPOS"), c.githubToken)
+	return c, errors.Join(append(errs, err)...)
+}
+
+// githubRepos lê a lista de repositórios do poller, separada por vírgula, e confere o token
+// junto: um sem o outro é erro. O erro nunca cita o token.
+func githubRepos(list, token string) ([]string, error) {
+	if list == "" {
+		if token != "" {
+			return nil, errors.New("INTAKE_GITHUB_TOKEN sem INTAKE_GITHUB_REPOS: nada a consultar")
+		}
+		return nil, nil
+	}
+	var repos []string
+	var errs []error
+	for _, r := range strings.Split(list, ",") {
+		r = strings.TrimSpace(r)
+		if !repoRe.MatchString(r) || strings.Contains(r, "..") {
+			errs = append(errs, fmt.Errorf("INTAKE_GITHUB_REPOS: %q não é owner/nome", r))
+		}
+		repos = append(repos, r)
+	}
+	if token == "" {
+		errs = append(errs, errors.New("INTAKE_GITHUB_TOKEN é obrigatória com INTAKE_GITHUB_REPOS"))
+	}
+	return repos, errors.Join(errs...)
 }
 
 // main só liga o sinal de parada ao processo; o resto é testado em exec e run.
@@ -144,18 +185,46 @@ func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writ
 		defer func() { _ = log.Close() }()
 	}
 
-	srv := newHTTPServer(c.addr, server.New(server.Deps{
+	kill := limits.KillSwitch(c.killFile)
+	h := server.New(server.Deps{
 		Verify:    verify.Config{Secret: c.secret, RequireTimestamp: c.requireTS, Window: 5 * time.Minute},
 		SigHeader: c.sigHeader, TsHeader: c.tsHeader, MaxBody: c.maxBody,
 		Instance: c.instance, Bucket: c.bucket,
 		Dispatcher: disp, Store: store,
 		Sem: limits.NewSemaphore(c.maxInflight), Cap: limits.NewDailyCap(c.dailyCap, time.Now),
-		Kill: limits.KillSwitch(c.killFile), Audit: log, Logger: logger,
-	}))
+		Kill: kill, Audit: log, Logger: logger,
+	})
 	if !c.requireTS {
 		logger.Warn("INTAKE_REQUIRE_TIMESTAMP=false: assinatura só do corpo, sem janela contra replay")
 	}
-	return serve(ctx, srv, logger)
+	if len(c.githubRepos) > 0 {
+		ciArgo := c.argo
+		ciArgo.Template = c.ciTemplate
+		ci, err := dispatch.NewArgo(context.Background(), ciArgo)
+		if err != nil {
+			return err
+		}
+		route := server.Route{Dispatcher: ci, Prefix: "ci-fix"}
+		p := &ghpoll.Poller{
+			API: githubAPI, Token: c.githubToken, Repos: c.githubRepos,
+			Client: newGitHubClient(),
+			Kill:   kill,
+			Ingest: func(ctx context.Context, as []normalize.Alert) []string { return h.Ingest(ctx, as, route) },
+			Now:    time.Now, Logger: logger,
+		}
+		logger.Info("poller do GitHub ligado", "repositories", c.githubRepos, "every", ghpoll.Interval.String())
+		pctx, stop := context.WithCancel(ctx)
+		polled := make(chan struct{})
+		go func() { p.Run(pctx, ghpoll.Interval); close(polled) }()
+		// para o poller também quando serve falha, e só fecha a auditoria depois que ele parou de escrever nela
+		defer func() { stop(); <-polled }()
+	}
+	return serve(ctx, newHTTPServer(c.addr, h), logger)
+}
+
+// newGitHubClient fixa o prazo de cada consulta do poller; sem retentativa: a próxima rodada tenta de novo.
+func newGitHubClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second}
 }
 
 // newHTTPServer fixa os timeouts contra conexões penduradas.

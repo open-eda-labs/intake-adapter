@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -203,5 +204,12 @@ func TestEndsAtOnlyForRealResolved(t *testing.T) {
 	_, m = one(t, []byte(strings.Replace(resolved, real, `"endsAt": "0002-01-01T00:00:00Z"`, 1)))
 	if v := m["data"].(map[string]any)["ends_at"]; v != "0002-01-01T00:00:00Z" {
 		t.Errorf("resolved com ano 2: ends_at = %v", v)
+	}
+}
+
+func TestNewTraceparent(t *testing.T) {
+	a, b := NewTraceparent(), NewTraceparent()
+	if !regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`).MatchString(a) || a == b {
+		t.Fatalf("traceparents = %q, %q", a, b)
 	}
 }

@@ -1,4 +1,4 @@
-# Cópia de triage-contract@74e5512 (schemas/alert-event.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
+# Cópia de triage-contract@07802d1 (schemas/alert-event.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: https://open-eda-labs.github.io/triage-contract/schemas/alert-event.yaml
 title: AlertEvent
@@ -29,6 +29,7 @@ properties:
       - io.github.open-eda-labs.alert.firing
       - io.github.open-eda-labs.alert.resolved
       - io.github.open-eda-labs.vulnerability.detected
+      - io.github.open-eda-labs.ci.failed
   time:
     $ref: '#/$defs/timestamp'
   datacontenttype:
@@ -90,18 +91,30 @@ allOf:
           pattern: ^/(osv-scanner|dependabot)/
         data:
           $ref: '#/$defs/vulnerabilityData'
+  - if:
+      required:
+        - type
+      properties:
+        type:
+          const: io.github.open-eda-labs.ci.failed
+    then:
+      properties:
+        source:
+          pattern: ^/github/
+        data:
+          $ref: '#/$defs/ciData'
 $defs:
   eventId:
-    description: 'Identificador do evento, único por `source`. Alerta: montado pelo adapter a partir do fingerprint, do início e do estado (firing e resolved da mesma ocorrência têm ids diferentes). Vulnerabilidade: `<advisory>:<owner/repo>:<groupId:artifactId>` (D-30).'
+    description: 'Identificador do evento, único por `source`. Alerta: montado pelo adapter a partir do fingerprint, do início e do estado (firing e resolved da mesma ocorrência têm ids diferentes). Vulnerabilidade: `<advisory>:<owner/repo>:<groupId:artifactId>` (D-30). CI: `<owner/repo>:<run_id>:<run_attempt>` (ADR-0023).'
     type: string
     minLength: 1
     maxLength: 256
     pattern: ^(?!.*://)[A-Za-z0-9][A-Za-z0-9._:/=-]{0,255}$(?!\n)
   eventSource:
-    description: 'Origem do evento: `/<emissor>/<instância>`. O emissor é a fonte normalizada pelo adapter (D-36) ou o scanner (D-30).'
+    description: 'Origem do evento: `/<emissor>/<instância>`. O emissor é a fonte normalizada pelo adapter (D-36), o scanner (D-30) ou o GitHub Actions (ADR-0023, instância = organização).'
     type: string
     maxLength: 80
-    pattern: ^/(grafana|azure-monitor|datadog|osv-scanner|dependabot)/[a-z0-9][a-z0-9.-]{0,62}$(?!\n)
+    pattern: ^/(grafana|azure-monitor|datadog|osv-scanner|dependabot|github)/[a-z0-9][a-z0-9.-]{0,62}$(?!\n)
   timestamp:
     description: Instante RFC 3339 com fuso.
     type: string
@@ -226,6 +239,51 @@ $defs:
         minLength: 1
         maxLength: 256
         pattern: ^(?!.*\.\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$(?!\n)
+  ciData:
+    description: 'Execução do GitHub Actions que falhou (ADR-0023), lida pela API ou pelo `workflow_run`. Sem log nem mensagem de commit: o log fica atrás de `dataref` e é texto não confiável. Fork é descartado pelo adapter antes de virar evento.'
+    type: object
+    additionalProperties: false
+    required:
+      - repository
+      - run_id
+      - run_attempt
+      - workflow
+      - head_sha
+      - head_branch
+      - started_at
+    properties:
+      repository:
+        description: Repositório no formato owner/nome.
+        type: string
+        minLength: 3
+        maxLength: 140
+        pattern: ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$(?!\n)
+      run_id:
+        type: integer
+        minimum: 1
+        maximum: 9007199254740991
+      run_attempt:
+        type: integer
+        minimum: 1
+        maximum: 999
+      workflow:
+        description: Caminho do arquivo do workflow no repositório.
+        type: string
+        minLength: 1
+        maxLength: 256
+        pattern: ^(?!.*\.\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$(?!\n)
+      head_sha:
+        type: string
+        maxLength: 40
+        pattern: ^[0-9a-f]{40}$(?!\n)
+      head_branch:
+        description: Branch da execução; o PR de correção vai para ela, nunca para a branch de outra pessoa.
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: ^(?!.*\.\.)(?!/)[A-Za-z0-9._/-]*[A-Za-z0-9_-]$(?!\n)
+      started_at:
+        $ref: '#/$defs/timestamp'
   advisoryId:
     type: string
     maxLength: 32
