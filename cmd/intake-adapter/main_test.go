@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -39,8 +40,46 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if c.addr != ":8080" || c.sigHeader != "X-Grafana-Alerting-Signature" || c.tsHeader != "X-Grafana-Alerting-Timestamp" ||
 		!c.requireTS || c.instance != "lab" || c.maxBody != 262144 || c.maxInflight != 16 || c.dailyCap != 5000 ||
 		c.killFile != "/etc/intake/flags/kill" || c.auditFile != "" || c.argo.Namespace != "argo" ||
-		c.argo.Template != "alert-triage" || c.argo.InsecureSkipVerify || c.bucket != "alert-payloads" || !c.minioSecure {
+		c.argo.Template != "alert-triage" || c.argo.InsecureSkipVerify || c.bucket != "alert-payloads" || !c.minioSecure ||
+		len(c.githubRepos) != 0 || c.githubToken != "" || c.ciTemplate != "ci-fix" {
 		t.Errorf("padrões = %+v", c)
+	}
+}
+
+func TestLoadConfigGitHub(t *testing.T) {
+	m := minimal()
+	m["INTAKE_GITHUB_REPOS"] = "open-eda-labs/pay-command-ms, open-eda-labs/pay-spi-sim"
+	m["INTAKE_GITHUB_TOKEN"] = "gh-que-nao-pode-vazar"
+	m["INTAKE_CI_TEMPLATE"] = "ci-fix-v2"
+	c, err := loadConfig(envOf(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.githubRepos, ",") != "open-eda-labs/pay-command-ms,open-eda-labs/pay-spi-sim" ||
+		c.githubToken != "gh-que-nao-pode-vazar" || c.ciTemplate != "ci-fix-v2" {
+		t.Errorf("config = %+v", c)
+	}
+}
+
+func TestLoadConfigGitHubErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ repos, token, want string }{
+		"sem token":      {"open-eda-labs/pay-command-ms", "", "INTAKE_GITHUB_TOKEN"},
+		"sem dono":       {"pay-command-ms", "gh-que-nao-pode-vazar", "INTAKE_GITHUB_REPOS"},
+		"vazio no meio":  {"open-eda-labs/a,,open-eda-labs/b", "gh-que-nao-pode-vazar", "INTAKE_GITHUB_REPOS"},
+		"com caminho":    {"open-eda-labs/a/../b", "gh-que-nao-pode-vazar", "INTAKE_GITHUB_REPOS"},
+		"token sem repo": {"", "gh-que-nao-pode-vazar", "INTAKE_GITHUB_REPOS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := minimal()
+			m["INTAKE_GITHUB_REPOS"], m["INTAKE_GITHUB_TOKEN"] = tc.repos, tc.token
+			_, err := loadConfig(envOf(m))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("erro = %v, quer citar %s", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "vazar") {
+				t.Errorf("erro expõe segredo: %v", err)
+			}
+		})
 	}
 }
 
@@ -98,6 +137,12 @@ func TestLoadConfigAcceptsOne(t *testing.T) {
 	c, err := loadConfig(envOf(m))
 	if err != nil || c.maxInflight != 1 || c.dailyCap != 1 || c.maxBody != 1 {
 		t.Fatalf("config = %+v, err = %v", c, err)
+	}
+}
+
+func TestNewGitHubClient(t *testing.T) {
+	if c := newGitHubClient(); c.Timeout != 10*time.Second {
+		t.Errorf("timeout = %v", c.Timeout)
 	}
 }
 
@@ -255,6 +300,43 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 }
 
+func TestRunPollsGitHubWithTheToken(t *testing.T) {
+	got := make(chan *http.Request, 4)
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r
+		_, _ = w.Write([]byte(`{"total_count": 0, "workflow_runs": []}`))
+	}))
+	defer gh.Close()
+	old := githubAPI
+	githubAPI = gh.URL
+	defer func() { githubAPI = old }()
+	s := start(t, map[string]string{"INTAKE_GITHUB_REPOS": "open-eda-labs/pay-command-ms", "INTAKE_GITHUB_TOKEN": "gh-que-nao-pode-vazar"})
+	select {
+	case r := <-got:
+		if r.URL.Path != "/repos/open-eda-labs/pay-command-ms/actions/runs" || r.Header.Get("Authorization") != "Bearer gh-que-nao-pode-vazar" {
+			t.Errorf("consulta = %s %v", r.URL, r.Header)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("o poller não consultou o GitHub")
+	}
+	if err := s.stop(t); err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	if strings.Contains(s.err.String(), "vazar") {
+		t.Errorf("log com segredo:\n%s", s.err.String())
+	}
+}
+
+func TestRunWithoutGitHubDoesNotPoll(t *testing.T) {
+	s := start(t, nil)
+	if err := s.stop(t); err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	if strings.Contains(s.err.String(), "poller") {
+		t.Errorf("poller ligado sem repositórios:\n%s", s.err.String())
+	}
+}
+
 func TestRunWithoutTimestampAuditsToFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "audit.jsonl")
 	s := start(t, map[string]string{
@@ -284,6 +366,9 @@ func TestRunWithoutTimestampAuditsToFile(t *testing.T) {
 }
 
 func TestRunStartupErrors(t *testing.T) {
+	old := githubAPI
+	githubAPI = "http://127.0.0.1:1" // nenhum teste consulta o GitHub de verdade
+	defer func() { githubAPI = old }()
 	dir := t.TempDir()
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -299,6 +384,10 @@ func TestRunStartupErrors(t *testing.T) {
 		"bucket":      {map[string]string{"MINIO_BUCKET": "MAIÚSCULA"}, "payload: bucket"},
 		"auditoria":   {map[string]string{"INTAKE_AUDIT_FILE": dir}, "auditoria:"},
 		"porta presa": {map[string]string{"INTAKE_ADDR": busy.Addr().String()}, "address already in use"},
+		"porta presa com poller": {map[string]string{
+			"INTAKE_ADDR": busy.Addr().String(), "INTAKE_GITHUB_REPOS": "open-eda-labs/pay-command-ms",
+			"INTAKE_GITHUB_TOKEN": "gh-que-nao-pode-vazar",
+		}, "address already in use"},
 	} {
 		m := minimal()
 		for k, v := range c.env {

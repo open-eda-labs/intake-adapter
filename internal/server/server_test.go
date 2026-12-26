@@ -225,7 +225,7 @@ func TestNewThenDuplicate(t *testing.T) {
 	body := fixture(t)
 	e.want(t, e.post(body), 202, "received", "accepted")
 
-	name := dispatch.Name(source, id("a1b2c3d4e5f60718"))
+	name := dispatch.Name("triage", source, id("a1b2c3d4e5f60718"))
 	if n := e.fake.Names(); !slices.Equal(n, []string{name}) {
 		t.Fatalf("workflows = %v, quer [%s]", n, name)
 	}
@@ -345,7 +345,7 @@ func TestMixedBatch(t *testing.T) {
 	body := batch(t, "f1", "f2")
 	e.fake.FailNext(1)
 	e.want(t, e.post(body), 502, "received", "received", "error:dispatch", "accepted")
-	if n := e.fake.Names(); !slices.Equal(n, []string{dispatch.Name(source, id("f2"))}) {
+	if n := e.fake.Names(); !slices.Equal(n, []string{dispatch.Name("triage", source, id("f2"))}) {
 		t.Fatalf("workflows = %v", n)
 	}
 	e.want(t, e.post(body), 202, "received", "received", "error:dispatch", "accepted",

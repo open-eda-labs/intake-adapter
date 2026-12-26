@@ -15,8 +15,9 @@ type Dispatcher interface {
 }
 
 // Name deriva o nome do Workflow de source e id; o "\x00" impede que
-// ("a","bc") e ("ab","c") colidam. 40 hex cabem com folga no limite de 63 do Kubernetes.
-func Name(source, id string) string {
+// ("a","bc") e ("ab","c") colidam. O prefixo diz qual agente roda (triage, ci-fix):
+// com 40 hex, cabe no limite de 63 do Kubernetes para prefixo de até 22 caracteres.
+func Name(prefix, source, id string) string {
 	sum := sha256.Sum256([]byte(source + "\x00" + id))
-	return "triage-" + hex.EncodeToString(sum[:])[:40]
+	return prefix + "-" + hex.EncodeToString(sum[:])[:40]
 }

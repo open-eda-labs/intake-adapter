@@ -15,6 +15,16 @@ Implementado e testado em processo (`go test -race ./...`), mas ainda não execu
 5. Chama `SubmitWorkflow` na API gRPC do Argo Server com o nome `triage-<hash>` (40 hex do SHA-256 de fonte e id) e os parâmetros `event-id`, `dataref` (corpo bruto), `event-ref` (`s3://bucket/events/<hash>.json`, o evento normalizado) e `traceparent`. Nome repetido (`AlreadyExists`) vira `duplicate`: a dedup é do próprio Argo.
 6. Cada decisão vai para o arquivo de auditoria; limites de tempestade (semáforo de `INTAKE_MAX_INFLIGHT`, teto diário) respondem 429 ou descartam.
 
+### Poller do GitHub (CI fixer, ADR-0023)
+
+Com `INTAKE_GITHUB_REPOS`, o adapter também consulta o GitHub a cada 5 minutos, sem porta pública:
+
+1. `GET /repos/{repo}/actions/runs?status=failure&created=>=<agora menos 1 h>`, com token só de leitura. Com o kill switch ligado, não consulta.
+2. Ficam fora, sem virar evento: execução que não falhou, de fork (`head_repository` diferente do repositório) e de branch `ci-fix/*` ou `vuln-fix/*`. Execução que o contrato recusa fica fora e é contada no log.
+3. Cada execução vira um `ci.failed`, com id `<owner/repo>:<run_id>:<run_attempt>` e `dataref` na URL da execução na API. Título, mensagem e autor do commit não entram no evento, e o corpo da API não é guardado.
+4. Daí em diante é o caminho do webhook (`server.Ingest`): `received` na auditoria, evento no MinIO, semáforo, teto diário e `SubmitWorkflow` no `INTAKE_CI_TEMPLATE`, com nome `ci-fix-<hash>`.
+5. O poller lembra por 1 h o que foi `accepted` ou `duplicate` e não manda de novo. O resto (`throttled`, `error:*`) volta na próxima consulta.
+
 ## Variáveis de ambiente
 
 | Nome | Padrão | Significado |
@@ -38,6 +48,9 @@ Implementado e testado em processo (`go test -race ./...`), mas ainda não execu
 | `INTAKE_NAMESPACE` | `argo` | namespace dos Workflows |
 | `INTAKE_TEMPLATE` | `alert-triage` | WorkflowTemplate a submeter |
 | `INTAKE_ARGO_INSECURE` | `false` | `true` só pula a verificação do certificado do Argo Server |
+| `INTAKE_GITHUB_REPOS` | vazio | repositórios `owner/nome` do CI fixer, separados por vírgula; vazio deixa o poller desligado |
+| `INTAKE_GITHUB_TOKEN` | vazio | token só de leitura (`actions:read`), obrigatório com `INTAKE_GITHUB_REPOS` |
+| `INTAKE_CI_TEMPLATE` | `ci-fix` | WorkflowTemplate do CI fixer |
 | `MINIO_BUCKET` | `alert-payloads` | bucket dos payloads |
 | `MINIO_SECURE` | `true` | TLS para o MinIO |
 
@@ -92,6 +105,8 @@ A imagem (`Dockerfile`) traz os dois binários: o adapter é o `ENTRYPOINT` e o 
 - Campos vindos de labels só passam se casarem com o padrão do schema: `fingerprint` é hex (`^[0-9a-f]{1,64}$`, mais estrito que o schema), `service` e `environment` são slugs; `rule_id` (letras, dígitos e `. _ : = -`), `metric` e `unit` aceitam qualquer token que o padrão deles permite, então um token curto e hostil ali chega ao evento.
 - Lacuna do `rule_name`: texto que casa com o padrão do contrato passa para o evento e para o prompt do modelo. Decisão D-44 pendente com o Rafa.
 - O TLS com o Argo Server está sempre ligado; `INTAKE_ARGO_INSECURE=true` só pula a verificação do certificado.
+- Poller: uma página de 100 execuções por consulta, e só as criadas na última hora. O re-run de uma execução criada antes disso não dispara o agente. A memória do que já foi enviado se perde ao reiniciar; aí a dedup é a do nome no Argo.
+- Poller sem prova de ponta a ponta: testado contra respostas gravadas, com a forma da API e dados sintéticos. O `ci-fix` WorkflowTemplate ainda não existe no `agent-workflows`.
 
 ## Pendências
 

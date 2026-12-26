@@ -1,10 +1,10 @@
 // Package server recebe o webhook do Grafana e costura verificação,
-// normalização, payload, limites, despacho e auditoria.
+// normalização, payload, limites, despacho e auditoria. Ingest abre o mesmo
+// caminho, depois da normalização, para o poller do GitHub (ADR-0023).
 package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -47,7 +48,19 @@ const callTimeout = 10 * time.Second
 
 type server struct{ Deps }
 
-func New(d Deps) http.Handler {
+// Server é o handler HTTP do webhook mais o Ingest das outras fontes.
+type Server struct {
+	http.Handler
+	s *server
+}
+
+// Route diz para onde vai um evento: o despachante (um WorkflowTemplate) e o prefixo do nome do Workflow.
+type Route struct {
+	Dispatcher dispatch.Dispatcher
+	Prefix     string
+}
+
+func New(d Deps) *Server {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -64,7 +77,23 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/grafana", s.grafana)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	return mux
+	return &Server{Handler: mux, s: s}
+}
+
+// Ingest passa eventos já normalizados pelo caminho do webhook: auditoria do recebimento,
+// evento no MinIO, limites, despacho na rota e auditoria da decisão. Não há corpo bruto a
+// guardar: o dataref do evento aponta para a origem. Devolve a decisão de cada evento, na
+// ordem, ou nil se a auditoria ou a gravação falharem antes do despacho.
+func (s *Server) Ingest(ctx context.Context, alerts []normalize.Alert, r Route) []string {
+	if len(alerts) == 0 {
+		return nil
+	}
+	q := &request{s: s.s, now: s.s.Now()}
+	items, ok := q.received(alerts, r.Prefix)
+	if !ok || !q.store(ctx, items, "", nil) {
+		return nil
+	}
+	return q.dispatchAll(ctx, items, r.Dispatcher)
 }
 
 // request guarda o que toda linha de auditoria de uma entrega compartilha.
@@ -97,8 +126,8 @@ func (q *request) reply(w http.ResponseWriter, code int) {
 }
 
 type item struct {
-	a        normalize.Alert
-	tp, name string
+	a             normalize.Alert
+	tp, ref, name string
 }
 
 func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
@@ -118,14 +147,14 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 	ref := payload.DataRef(s.Bucket, key)
 	alerts, err := normalize.FromGrafana(body, normalize.Options{
 		Instance: s.Instance, DataRef: ref,
-		Now: func() time.Time { return q.now }, Traceparent: newTraceparent,
+		Now: func() time.Time { return q.now }, Traceparent: normalize.NewTraceparent,
 	})
 	if err != nil {
 		q.record(audit.Entry{Decision: "rejected:schema"})
 		q.reply(w, http.StatusBadRequest)
 		return
 	}
-	items, ok := q.received(alerts)
+	items, ok := q.received(alerts, "triage")
 	if !ok {
 		q.reply(w, http.StatusInternalServerError)
 		return
@@ -134,7 +163,7 @@ func (s *server) grafana(w http.ResponseWriter, r *http.Request) {
 		q.reply(w, http.StatusBadGateway)
 		return
 	}
-	q.reply(w, q.dispatchAll(r.Context(), items, ref))
+	q.reply(w, batchCode(q.dispatchAll(r.Context(), items, s.Dispatcher)))
 }
 
 // gate decide se o corpo já barra a entrega, antes de normalizar: devolve a
@@ -160,10 +189,11 @@ func (s *server) gate(r *http.Request, body []byte, readErr error) (decision str
 
 // received audita o lote inteiro antes de qualquer efeito: sem essa linha, nada
 // acontece. Devolve false se a auditoria falhar.
-func (q *request) received(alerts []normalize.Alert) ([]item, bool) {
+func (q *request) received(alerts []normalize.Alert, prefix string) ([]item, bool) {
 	items := make([]item, len(alerts))
 	for i, a := range alerts {
-		it := item{a: a, tp: traceparentOf(a.Doc), name: dispatch.Name(a.Source, a.ID)}
+		tp, ref := envelopeOf(a.Doc)
+		it := item{a: a, tp: tp, ref: ref, name: dispatch.Name(prefix, a.Source, a.ID)}
 		items[i] = it
 		q.record(it.entry("received"))
 		if q.auditFailed {
@@ -173,11 +203,14 @@ func (q *request) received(alerts []normalize.Alert) ([]item, bool) {
 	return items, true
 }
 
-// store grava o corpo bruto e, por alerta, o evento normalizado antes do
-// despacho: Workflow nenhum nasce apontando para dataref ou event-ref
+// store grava o corpo bruto (se key não é vazia) e, por alerta, o evento normalizado
+// antes do despacho: Workflow nenhum nasce apontando para dataref ou event-ref
 // inexistente. Devolve false, com error:store de cada alerta, se algum Put falhar.
 func (q *request) store(ctx context.Context, items []item, key string, body []byte) bool {
-	err := q.put(ctx, key, body)
+	var err error
+	if key != "" {
+		err = q.put(ctx, key, body)
+	}
 	for i := 0; err == nil && i < len(items); i++ {
 		err = q.put(ctx, payload.EventKey(items[i].a.ID), items[i].a.Doc)
 	}
@@ -199,17 +232,22 @@ func (q *request) put(ctx context.Context, key string, body []byte) error {
 	return q.s.Store.Put(ctx, key, body)
 }
 
-// dispatchAll despacha cada alerta, audita a decisão e devolve o código HTTP do lote.
-func (q *request) dispatchAll(ctx context.Context, items []item, ref string) int {
-	var failed, throttled, accepted bool
-	for _, it := range items {
-		d := q.s.handle(ctx, it, ref)
-		failed = failed || d == "error:dispatch"
-		throttled = throttled || d == "throttled"
-		accepted = accepted || d == "accepted"
+// dispatchAll despacha cada alerta, audita a decisão e devolve as decisões, na ordem.
+func (q *request) dispatchAll(ctx context.Context, items []item, d dispatch.Dispatcher) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = q.s.handle(ctx, it, d)
 		// shortcut: se esta linha falhar depois do efeito, o evento fica só com received e a reentrega aparece como duplicate; aceitável enquanto o log for local, subir para outbox se a auditoria virar serviço remoto
-		q.record(it.entry(d))
+		q.record(it.entry(out[i]))
 	}
+	return out
+}
+
+// batchCode é o código HTTP do lote a partir das decisões.
+func batchCode(decisions []string) int {
+	failed := slices.Contains(decisions, "error:dispatch")
+	throttled := slices.Contains(decisions, "throttled")
+	accepted := slices.Contains(decisions, "accepted")
 	switch {
 	case failed:
 		return http.StatusBadGateway
@@ -223,7 +261,7 @@ func (q *request) dispatchAll(ctx context.Context, items []item, ref string) int
 }
 
 // handle devolve a decisão de um alerta; uma falha não interrompe os demais do lote.
-func (s *server) handle(ctx context.Context, it item, ref string) string {
+func (s *server) handle(ctx context.Context, it item, d dispatch.Dispatcher) string {
 	// semáforo antes do teto: alerta barrado por vazão não gasta unidade do dia
 	if !s.Sem.TryAcquire() {
 		return "throttled"
@@ -235,8 +273,8 @@ func (s *server) handle(ctx context.Context, it item, ref string) string {
 	ctx, cancel := context.WithTimeout(ctx, s.CallTimeout)
 	defer cancel()
 	// shortcut: sem disjuntor, cada alerta tenta o Argo mesmo com ele fora; subir para um disjuntor se a rajada contra o cluster mostrar fila de timeouts
-	err := s.Dispatcher.Submit(ctx, it.name, map[string]string{
-		"event-id": it.a.ID, "dataref": ref, "traceparent": it.tp,
+	err := d.Submit(ctx, it.name, map[string]string{
+		"event-id": it.a.ID, "dataref": it.ref, "traceparent": it.tp,
 		"event-ref": payload.DataRef(s.Bucket, payload.EventKey(it.a.ID)),
 	})
 	switch {
@@ -275,17 +313,12 @@ func (it item) entry(decision string) audit.Entry {
 	return audit.Entry{TraceID: it.tp[3:35], EventID: it.a.ID, Decision: decision, Workflow: it.name}
 }
 
-// traceparentOf relê o traceparent do evento já validado pelo contrato, que garante o formato.
-func traceparentOf(doc []byte) string {
+// envelopeOf relê traceparent e dataref do evento já validado pelo contrato, que garante o formato.
+func envelopeOf(doc []byte) (traceparent, dataref string) {
 	var e struct {
 		Traceparent string `json:"traceparent"`
+		DataRef     string `json:"dataref"`
 	}
 	_ = json.Unmarshal(doc, &e)
-	return e.Traceparent
-}
-
-func newTraceparent() string {
-	b := make([]byte, 24)
-	_, _ = rand.Read(b) // crypto/rand.Read nunca falha desde o Go 1.24
-	return "00-" + hex.EncodeToString(b[:16]) + "-" + hex.EncodeToString(b[16:]) + "-01"
+	return e.Traceparent, e.DataRef
 }

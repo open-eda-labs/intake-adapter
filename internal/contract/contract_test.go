@@ -13,9 +13,9 @@ import (
 //go:embed examples.yaml
 var examplesYAML []byte
 
-// Cópia de triage-contract@69d165e79eab790b96632b6cdccdec5075aa88ba.
+// Cópia de triage-contract@07802d1d97f080dcd3b6566dbf840d3039402be6.
 // Ao atualizar a cópia, troque o commit acima e o hash juntos; sem isso a cópia diverge da origem em silêncio.
-const wantSHA = "2c3a3c753b6f8f1e624b68c46b4e1a3b302c340b8e57a4a0ecbca99c00c62fc0"
+const wantSHA = "1c7fd4c1936107543303b03da61f0e3667feb89a711bc87ddce3941f10ec647a"
 
 func TestCopyMatchesPinnedOrigin(t *testing.T) {
 	h := sha256.New()

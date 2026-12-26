@@ -21,21 +21,25 @@ import (
 )
 
 func TestName(t *testing.T) {
-	n := Name("grafana", "abc")
+	n := Name("triage", "grafana", "abc")
 	if len(n) != 47 {
 		t.Fatalf("len = %d, quero 47: %q", len(n), n)
 	}
 	if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(n) {
 		t.Fatalf("caractere fora de [a-z0-9-]: %q", n)
 	}
-	if n != Name("grafana", "abc") {
+	if n != Name("triage", "grafana", "abc") {
 		t.Fatal("nome instável")
 	}
-	if n == Name("grafana", "abd") || n == Name("grafanb", "abc") {
+	if n == Name("triage", "grafana", "abd") || n == Name("triage", "grafanb", "abc") {
 		t.Fatal("nome não muda com source ou id")
 	}
-	if Name("a", "bc") == Name("ab", "c") {
+	if Name("triage", "a", "bc") == Name("triage", "ab", "c") {
 		t.Fatal("fronteira entre source e id ambígua")
+	}
+	// O prefixo diz no Argo qual agente roda; o hash é o mesmo para o mesmo evento.
+	if c := Name("ci-fix", "grafana", "abc"); c != "ci-fix-"+n[len("triage-"):] {
+		t.Fatalf("prefixo: %q", c)
 	}
 }
 
@@ -62,7 +66,7 @@ func TestFakeDuplicata(t *testing.T) {
 func TestFakeFailRate(t *testing.T) {
 	f := NewFake(1, 1)
 	for i := range 10 {
-		err := f.Submit(context.Background(), Name("s", string(rune('a'+i))), nil)
+		err := f.Submit(context.Background(), Name("triage", "s", string(rune('a'+i))), nil)
 		if err == nil || errors.Is(err, ErrAlreadyExists) {
 			t.Fatalf("err = %v, quero falha injetada", err)
 		}
