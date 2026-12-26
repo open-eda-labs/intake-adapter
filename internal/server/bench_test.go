@@ -20,7 +20,7 @@ import (
 	"github.com/open-eda-labs/intake-adapter/internal/verify"
 )
 
-const benchAlert = `{"status":"firing","labels":{"alertname":"Latência p95 alta","__alert_rule_uid__":"demo-latency-p95","service":"demo-service","environment":"lab","severity":"high","metric":"http_server_requests_seconds","unit":"s","threshold":"0.5"},"annotations":{"summary":"Latência acima do limite","description":"Texto livre do emissor"},"startsAt":"2026-11-14T14:20:00Z","endsAt":"0001-01-01T00:00:00Z","fingerprint":"%016x","values":{"B":1.84}}`
+const benchAlert = `{"status":"firing","labels":{"alertname":"Latência p95 alta","__alert_rule_uid__":"demo-latency-p95","service":"pay-query-ms","environment":"lab","severity":"high","metric":"http_server_requests_seconds","unit":"s","threshold":"0.5"},"annotations":{"summary":"Latência acima do limite","description":"Texto livre do emissor"},"startsAt":"2026-11-14T14:20:00Z","endsAt":"0001-01-01T00:00:00Z","fingerprint":"%016x","values":{"B":1.84}}`
 
 // benchBody monta um lote de n alertas com fingerprints únicos a partir de seq,
 // para cada requisição ir até o despacho em vez de cair em duplicate.

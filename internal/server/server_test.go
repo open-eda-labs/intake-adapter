@@ -269,7 +269,7 @@ func TestSameAlertTwiceInBatch(t *testing.T) {
 
 // Review Focus 1 e 3
 func TestSchema(t *testing.T) {
-	bad := strings.Replace(string(fixture(t)), `"service": "demo-service"`, `"service": "SEGREDO ruim"`, 1)
+	bad := strings.Replace(string(fixture(t)), `"service": "pay-query-ms"`, `"service": "SEGREDO ruim"`, 1)
 	cases := map[string][]byte{
 		"alerts vazio":     []byte(`{"alerts":[]}`),
 		"não JSON":         []byte("isto não é json"),
@@ -433,7 +433,7 @@ func TestNoBodyTextInAuditOrLogs(t *testing.T) {
 	b = strings.Replace(b, `"unit": "s",`, `"unit": "s", "pod": "CANARIO-D3",`, 1)
 	b = strings.Replace(b, `"message": "texto livre"`, `"message": "CANARIO-D3"`, 1)
 	body := []byte(b)
-	bad := []byte(strings.Replace(b, `"service": "demo-service"`, `"service": "CANARIO-D3 x"`, 1))
+	bad := []byte(strings.Replace(b, `"service": "pay-query-ms"`, `"service": "CANARIO-D3 x"`, 1))
 
 	e := newEnv(t, nil)
 	e.post(body)

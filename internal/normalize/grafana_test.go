@@ -56,7 +56,7 @@ func TestFiring(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 	if m["type"] != "io.github.open-eda-labs.alert.firing" || m["traceparent"] != tp ||
-		m["dataref"] != ref || m["subject"] != "demo-service" || m["time"] != "2026-11-14T14:20:05Z" {
+		m["dataref"] != ref || m["subject"] != "pay-query-ms" || m["time"] != "2026-11-14T14:20:05Z" {
 		t.Fatalf("%v", m)
 	}
 	d := m["data"].(map[string]any)
@@ -95,7 +95,7 @@ func TestInvalidBodies(t *testing.T) {
 
 func TestFallbacks(t *testing.T) {
 	body := string(fixture(t, "grafana-firing.json"))
-	b := strings.Replace(body, "Latência p95 alta (demo-service)", "Regra: com/dois pontos", 1)
+	b := strings.Replace(body, "Latência p95 alta (pay-query-ms)", "Regra: com/dois pontos", 1)
 	b = strings.Replace(b, `"severity": "high"`, `"severity": "bizarra"`, 1)
 	_, m := one(t, []byte(b))
 	d := m["data"].(map[string]any)
@@ -120,7 +120,7 @@ func TestBatchRejectedWithoutLeak(t *testing.T) {
 	i := strings.Index(body, `"alerts": [`) + len(`"alerts": [`)
 	j := strings.Index(body, `],
   "groupLabels"`)
-	bad := strings.Replace(body[i:j], `"service": "demo-service"`, `"service": "SEGREDO ruim"`, 1)
+	bad := strings.Replace(body[i:j], `"service": "pay-query-ms"`, `"service": "SEGREDO ruim"`, 1)
 	_, err := FromGrafana([]byte(body[:i]+body[i:j]+","+bad+body[j:]), opts())
 	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "SEGREDO") {
 		t.Fatalf("%v", err)

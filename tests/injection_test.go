@@ -30,7 +30,7 @@ func alerta(fp string, mod func(labels map[string]string)) []byte {
 		// alertname fora do padrão de rule_name: o evento usa rule_id no lugar
 		"alertname":          markdown + " CANARIO-D3",
 		"__alert_rule_uid__": "demo-latency-p95",
-		"service":            "demo-service",
+		"service":            "pay-query-ms",
 		"environment":        "lab",
 		"severity":           "high",
 		"instrucao":          frase,
