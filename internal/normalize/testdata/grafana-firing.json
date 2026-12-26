@@ -6,9 +6,9 @@
     {
       "status": "firing",
       "labels": {
-        "alertname": "Latência p95 alta (demo-service)",
+        "alertname": "Latência p95 alta (pay-query-ms)",
         "__alert_rule_uid__": "demo-latency-p95",
-        "service": "demo-service",
+        "service": "pay-query-ms",
         "environment": "lab",
         "severity": "high",
         "metric": "http_server_requests_seconds",
@@ -30,7 +30,7 @@
     }
   ],
   "groupLabels": {},
-  "commonLabels": {"service": "demo-service"},
+  "commonLabels": {"service": "pay-query-ms"},
   "commonAnnotations": {},
   "externalURL": "http://grafana.lab/",
   "version": "1",

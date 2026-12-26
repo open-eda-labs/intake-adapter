@@ -143,7 +143,7 @@ func synthetic(batch int, tag string, start time.Time, u int) ([]byte, []string)
 			Status: "firing", StartsAt: starts, EndsAt: "0001-01-01T00:00:00Z", Fingerprint: fp,
 			Labels: map[string]string{
 				"alertname": "Rajada sintética", "rule_id": "burst-synthetic",
-				"service": "demo-service", "environment": "lab", "severity": "info",
+				"service": "pay-query-ms", "environment": "lab", "severity": "info",
 			},
 		}
 		// mesmo formato de id do normalize: <fingerprint>:<startsAt compacto>:<status>
